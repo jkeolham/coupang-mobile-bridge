@@ -1,3 +1,23 @@
+# 빌드 메모 (2026-12-14 00:01 v2.10 공개 릴리즈 APK — 설정값 비운 배포본)
+
+GitHub `v2.10` 릴리즈에 올린 **공개 배포본**. 소스는 `0ac44c0`(v2.10) 그대로이고
+`android-app/local-script.properties` 만 비운 상태로 빌드한 뒤 즉시 원본으로 복원했습니다.
+
+- 빌드: `local-script.properties` → `scriptUrl=` / `scriptToken=` (백업 후)
+  `gradle --no-daemon --console=plain --max-workers=2 -Dorg.gradle.jvmargs="-Xmx1536m -Dfile.encoding=UTF-8" -x lintVitalRelease assembleRelease`
+  → **BUILD SUCCESSFUL in 44s** (unsigned 2,250,348B)
+- 서명: `zipalign -p -f 4` → `apksigner sign --ks ~/.android/debug.keystore` (인증서 SHA-256 `2d325673…3fa2`, v1.3~와 동일)
+- `apksigner verify` → `Verifies`(v2 true / v3 true), `aapt dump badging` → `versionCode='19' versionName='2.10'`
+- **비밀값 미포함 확인**: `classes.dex`·`resources.arsc` 에서 `script.google.com`·`coupang_8cdade`·`AKfycbxoKsfxgrux` **0건**
+- 결과물: `downloads/coupang-bridge-v2.10-public.apk` (2,269,603B, md5 `3709d4ee755768baa12f6d510281c0ee`,
+  sha256 `fbc383ad87f2ff4646445e68a5281a93c1ffab01d6651fe1964a39ea5c2f7f23`)
+- 릴리즈 에셋 이름: `coupang-bridge-v2.10.apk` → https://github.com/jkeolham/coupang-mobile-bridge/releases/download/v2.10/coupang-bridge-v2.10.apk
+  (내려받아 sha256 일치, 같은 URL 로 200·길이 2,269,603·`PK` 확인 — 앱 `AppUpdater.download()` 와 같은 경로)
+- ⚠ 설정값 주의: `Prefs` 에 저장된 URL·토큰이 없으면 공개본은 기본값이 비어 있습니다.
+  앱 `[스크립트]` 저장 이력이 없는 기기는 설치 후 URL·토큰을 한 번 넣어야 합니다(저장 후에는 업데이트에도 유지).
+
+---
+
 # 빌드 메모 (2026-12-13 v2.10 옵션 오선택·단가 오파싱 수정 + 인앱 업데이트 빌드)
 
 현재 소스는 **v2.10 (versionCode 19)** 입니다. v2.9 실기기 시험(`tests/2026-12-13-v29/`)에서
