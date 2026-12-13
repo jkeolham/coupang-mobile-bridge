@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <!-- v2.10: GitHub Releases 인앱 업데이트 — 내려받은 APK 를 설치 화면으로 넘깁니다(설치는 사용자가 확인). -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <application
+        android:name=".BridgeApplication"
+        android:allowBackup="true"
+        android:icon="@drawable/ic_bridge"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.CoupangBridge"
+        android:usesCleartextTraffic="false">
+
+        <activity
+            android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- v2.0: FCM 푸시 수신 (평소에는 이 서비스만 등록되어 있고 전력을 쓰지 않음) -->
+        <service
+            android:name=".CoupangFcmService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+
+        <!--
+            v2.4: 푸시 작업이 도는 동안만 유지하는 짧은 포그라운드 서비스.
+            화면이 꺼진 백그라운드(Doze/One UI 백그라운드 네트워크 제한)에서 Android 가 네트워크를
+            끊어 chrome-error://chromewebdata/ 로 떨어지던 문제를 막습니다. 작업이 끝나면 즉시 stopSelf.
+            `shortService` 는 API 34 형식이고 별도 권한이 필요 없습니다(FOREGROUND_SERVICE 만 있으면 됨).
+        -->
+        <service
+            android:name=".PushWorkerService"
+            android:exported="false"
+            android:foregroundServiceType="shortService" />
+
+        <!-- 선택 사항: 로컬 HTTP 서버(8765). 기본 OFF -->
+        <service
+            android:name=".BridgeForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="local_http_bridge_for_desktop_relay" />
+        </service>
+
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_channel_id"
+            android:value="bridge_push" />
+
+        <!--
+            v2.10: 인앱 업데이트로 내려받은 APK 를 설치 화면에 넘기는 FileProvider.
+            cacheDir/updates/ 만 공유하고(res/xml/file_paths.xml), 읽기 권한은 인텐트 단위로만 줍니다.
+        -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
+    </application>
+
+</manifest>

@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">쿠팡 브리지</string>
+
+    <string name="server_label">로컬 서버(선택)</string>
+    <string name="version_badge">v%1$s</string>
+    <string name="version_placeholder">v—</string>
+    <string name="state_running">실행 중</string>
+    <string name="state_sleeping">실행 중 · 절전</string>
+    <string name="state_stopped">중지됨</string>
+
+    <!-- v2.0 FCM -->
+    <string name="fcm_waiting">FCM 푸시 대기 중</string>
+    <string name="fcm_unregistered">FCM 등록 안 됨</string>
+    <string name="fcm_checking">FCM 등록 중…</string>
+    <string name="fcm_label_registered">FCM 등록됨 · %1$s</string>
+    <string name="fcm_label_failed">FCM: %1$s</string>
+    <string name="fcm_label_none">FCM 토큰 없음</string>
+    <string name="fcm_retry">FCM 재등록</string>
+    <string name="push_none">마지막 푸시: 없음</string>
+    <string name="push_value">마지막 푸시 %1$s · %2$s</string>
+    <string name="script_label_empty">스크립트: —</string>
+    <string name="script_label">스크립트: %1$s</string>
+    <string name="script_edit">스크립트</string>
+    <string name="poll_now">지금 확인</string>
+    <string name="script_dialog_title">Apps Script 큐 설정</string>
+    <string name="script_dialog_save">저장 후 재등록</string>
+    <string name="script_url_hint">웹앱 URL (.../exec)</string>
+    <string name="script_token_hint">스크립트 토큰</string>
+    <string name="script_saved">스크립트 설정을 저장했습니다. FCM 토큰을 다시 등록합니다.</string>
+    <string name="poll_started">큐 확인을 시작했습니다. 아래 로그를 보세요.</string>
+    <string name="server_off_hint">로컬 서버 꺼짐 — FCM 푸시만 받습니다(무전력)</string>
+    <string name="ip_value">Tailscale %1$s : %2$d  (N100 .env 의 FOLD8_URL)</string>
+    <string name="ip_missing">Tailscale 주소 없음 — Tailscale 앱을 켜 주세요</string>
+    <string name="token_label">토큰: %1$s</string>
+    <string name="token_label_empty">토큰: —</string>
+    <string name="token_copied">토큰을 복사했습니다. N100 .env 의 FOLD8_TOKEN 에 붙여넣으세요.</string>
+    <string name="refresh">새로고침</string>
+    <string name="copy">복사</string>
+
+    <string name="nav_home">쿠팡</string>
+    <string name="nav_cart">장바구니</string>
+    <string name="nav_back">← 뒤로</string>
+    <string name="nav_reload">↻ 새로고침</string>
+    <string name="nav_battery">배터리 설정</string>
+    <string name="nav_clear_log">로그 지우기</string>
+
+    <!-- v2.1 쿠키 초기화 -->
+    <string name="cookie_reset">쿠키초기화</string>
+    <string name="cookie_block_started">Akamai 차단 쿠키만 지우고 쿠팡 홈을 다시 엽니다. 길게 누루면 전체 초기화입니다.</string>
+    <string name="cookie_all_title">전체 쿠키 초기화</string>
+    <string name="cookie_all_message">쿠팡 로그인까지 모두 지워집니다(앱 토큰·디바이스 설정은 그대로).
+다시 로그인해야 합니다. 계속할까요?</string>
+    <string name="cookie_all_ok">전체 초기화</string>
+    <string name="cookie_all_started">전체 쿠키 초기화를 시작했습니다. 아래 로그를 보세요.</string>
+    <string name="cookie_no_webview">WebView 가 없습니다. 앱을 다시 열고 시도해 주세요.</string>
+
+    <!-- v2.5 네이버 쇼핑 -->
+    <string name="naver_login">네이버 로그인</string>
+    <string name="naver_cart">네이버 장바구니</string>
+    <string name="naver_status">네이버 상태</string>
+    <string name="naver_login_started">네이버 로그인 화면을 열었습니다. 한 번 로그인하면 쿠키가 유지됩니다(결제는 하지 않습니다).</string>
+    <string name="naver_status_unknown">네이버: 상태 확인 전</string>
+    <string name="naver_status_logged_in">네이버: 로그인됨 · 쿠키 %1$d개</string>
+    <string name="naver_status_logged_out">네이버: 로그인 안 됨 — 아래 네이버 로그인 버튼을 한 번 눌러 주세요</string>
+
+    <string name="log_empty">요청 기록 없음</string>
+    <string name="settings_unavailable">설정 화면을 열 수 없습니다.</string>
+
+    <!-- v2.10 GitHub Releases 인앱 업데이트 -->
+    <string name="update_check">업데이트 확인</string>
+    <string name="update_checking">업데이트 확인 중…</string>
+    <string name="update_idle">업데이트: GitHub Releases(jkeolham/coupang-mobile-bridge)</string>
+    <string name="update_latest">최신 버전입니다 (v%1$s)</string>
+    <string name="update_found">새 버전 %1$s 를 찾았습니다</string>
+    <string name="update_downloading">새 버전 %1$s 내려받는 중… %2$d%%</string>
+    <string name="update_install_started">새 버전 %1$s 설치 화면을 열었습니다. 설치를 눌러 주세요.</string>
+    <string name="update_need_permission">새 버전 %1$s 를 받았습니다. 설정에서 이 출처의 앱 설치를 허용한 뒤 업데이트 확인을 다시 눌러 주세요.</string>
+    <string name="update_install_failed">설치 화면을 열지 못했습니다: %1$s</string>
+    <string name="update_error">업데이트 확인 실패: %1$s</string>
+
+    <string name="channel_name">브리지 서버 상태</string>
+    <string name="channel_description">쿠팡 브리지 로컬 서버 실행 상태</string>
+    <string name="push_channel_name">FCM 푸시 작업</string>
+    <string name="push_channel_description">FCM 푸시로 받은 작업 처리 알림(사용하지 않음)</string>
+
+    <!-- v2.4 작업용 짧은 포그라운드 서비스 -->
+    <string name="worker_channel_name">작업 처리 중(백그라운드 네트워크 유지)</string>
+    <string name="worker_channel_description">푸시로 받은 쿠팡 작업이 도는 동안만 표시됩니다. 끝나면 바로 사라집니다.</string>
+    <string name="worker_notification_title">쿠팡 작업 처리 중</string>
+    <string name="worker_notification_text">백그라운드 네트워크가 끊기지 않도록 잠시 유지합니다</string>
+</resources>

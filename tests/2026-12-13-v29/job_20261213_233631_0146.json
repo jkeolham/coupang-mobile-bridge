@@ -1,0 +1,55 @@
+{
+  "ok": true,
+  "job_id": "job_20261213_233631_0146",
+  "type": "cart_add",
+  "status": "done",
+  "attempts": 1,
+  "created_at": "2026-12-13T14:36:31.066Z",
+  "finished_at": "2026-12-13T14:36:39.580Z",
+  "done": true,
+  "ok_result": true,
+  "result": {
+    "ok": true,
+    "type": "cart_add",
+    "product_id": "6375335592",
+    "clicked": true,
+    "selector": "text:add_bar",
+    "button_label": "장바구니 담기",
+    "confirmed": true,
+    "added": true,
+    "needs_option": false,
+    "wrong_navigation": false,
+    "login_required": false,
+    "message": "장바구니에 담겼습니다",
+    "signals": [
+      "cart_api_ok",
+      "confirm_text"
+    ],
+    "cart_count": 70,
+    "cart_count_before": null,
+    "cart_count_after": 70,
+    "second_click": false,
+    "confirmed_text": "장바구니에 담겼습니다",
+    "quantity_requested": 1,
+    "item_id": "19355787097",
+    "option_requested": "",
+    "option_selected": false,
+    "selected_option": "",
+    "option_reason": "item_id_only",
+    "quantity_applied": true,
+    "url": "https://www.coupang.com/vp/products/6375335592?itemId=19355787097&vendorItemId=88104105644",
+    "final_url": "https://www.coupang.com/vp/products/6375335592?itemId=19355787097&vendorItemId=88104105644",
+    "attempts": [
+      {
+        "how": "direct",
+        "url": "https://m.coupang.com/vp/products/6375335592?itemId=19355787097&vendorItemId=19355787097",
+        "referer": "https://m.coupang.com/",
+        "landed": "https://www.coupang.com/vp/products/6375335592?itemId=19355787097&vendorItemId=88104105644",
+        "bounced": false,
+        "on_product": true
+      }
+    ],
+    "elapsed_ms": 4061
+  },
+  "error": null
+}

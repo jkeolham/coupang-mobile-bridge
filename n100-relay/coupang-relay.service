@@ -1,0 +1,21 @@
+[Unit]
+Description=Coupang mobile bridge relay (Apps Script queue -> Tailscale -> Galaxy Z Fold8)
+Documentation=file://%h/coupang-mobile-bridge/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/coupang-mobile-bridge/n100-relay
+EnvironmentFile=%h/coupang-mobile-bridge/n100-relay/.env
+ExecStart=/usr/bin/python3 %h/coupang-mobile-bridge/n100-relay/relay_poller.py
+Restart=always
+RestartSec=5
+TimeoutStopSec=30
+KillSignal=SIGTERM
+# 로그는 journalctl --user -u coupang-relay -f 로 봅니다.
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  v2.10: 인앱 업데이트용 FileProvider 경로.
+  내려받은 APK 는 cacheDir/updates/ 에만 두고, 설치 화면에는 content:// URI 로 넘깁니다.
+-->
+<paths>
+    <cache-path name="updates" path="updates/" />
+</paths>

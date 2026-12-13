@@ -1,0 +1,62 @@
+# =====================================================================
+# 쿠팡 모바일 브리지 — 저장소에 절대 올리면 안 되는 것들
+#   (공개 저장소입니다. 아래 규칙을 지운 채 커밋하지 마세요.)
+# =====================================================================
+
+# --- 비밀·자격 증명 ---------------------------------------------------
+.env
+.env.*
+!.env.example
+bridge.env
+*.env
+!*.env.example
+google-services.json
+**/google-services.json
+*firebase-adminsdk*.json
+*adminsdk*.json
+service-account*.json
+serviceaccount*.json
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+local.properties
+*.properties.local
+
+# --- 실행 상태·산출물 -------------------------------------------------
+n100-relay/state/
+downloads/
+tests/*.apk
+*.apk
+*.aab
+*.idsig
+
+# --- 안드로이드 빌드 -------------------------------------------------
+android-app/.gradle/
+android-app/.kotlin/
+android-app/.idea/
+android-app/build/
+android-app/app/build/
+android-app/app/release/
+android-app/*.iml
+**/build/
+**/.gradle/
+*.iml
+captures/
+
+# --- 파이썬 -----------------------------------------------------------
+**/__pycache__/
+*.pyc
+*.pyo
+
+# --- OS / 편집기 ------------------------------------------------------
+.DS_Store
+Thumbs.db
+*.swp
+*~
+
+# v2.10: Apps Script 큐 기본값(비밀) — 절대 커밋 금지
+local-script.properties
+**/local-script.properties
