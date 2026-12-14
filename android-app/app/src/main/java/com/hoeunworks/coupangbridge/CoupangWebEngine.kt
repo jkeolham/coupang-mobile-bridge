@@ -3258,12 +3258,15 @@ class CoupangWebEngine(private val webView: WebView) {
               if (inBottom(rect(bars[i])) || fixedAncestor(bars[i])) return 1;
             }
 
-            // 4) 화면 아래쪽에 놓인 짧은 버튼 (클래스 이름을 몰라도 구매 바가 그려졌음을 인정)
+            // 4) 하단 고정 영역(position:fixed/sticky)의 짧은 버튼 — 클래스 이름을 몰라도 구매 바가 그려졌음을 인정
+            //    (화면 아래쪽에 있을 뿐인 본문 버튼은 구매 바가 아니므로 인정하지 않습니다 — 조기 통과 방지)
             var btns = document.querySelectorAll('button, [role="button"], a[class]');
             for (var k = 0; k < btns.length && k < 600; k++) {
               var bt = norm(btns[k].innerText || btns[k].textContent);
               if (bt.length < 2 || bt.length > 24) continue;
-              if (inBottom(rect(btns[k])) || fixedAncestor(btns[k])) return 1;
+              if (!inBottom(rect(btns[k]))) continue;
+              if (!fixedAncestor(btns[k])) continue;
+              return 1;
             }
 
             // 5) 안전장치: 6초가 지나도 구매 바 신호가 없으면 제목만으로 통과

@@ -312,7 +312,7 @@ v2.11 실기기 테스트(`job_20261215_064256_0160`)가 **1.79초** 만에 `no_
 
 | 지점 | 변경 |
 |---|---|
-| `CART_READY_JS` | 담기·구매하기·판매자 보기·판매처 보기·보기(77)·품절·재고 없음·알림 신청 같은 **실제 구매 바 액션**이 DOM 에 나타날 때까지 대기. 구매 바 컨테이너(하단·고정)·화면 아래쪽 버튼도 신호로 인정하고, 상단 장바구니 링크는 신호로 보지 않습니다. 6초가 지나도 없으면 제목만으로 통과(마감까지 붙잡지 않음) |
+| `CART_READY_JS` | 담기·구매하기·판매자 보기·판매처 보기·보기(77)·품절·재고 없음·알림 신청 같은 **실제 구매 바 액션**이 DOM 에 나타날 때까지 대기. 구매 바 컨테이너(하단·고정)·하단 고정 영역의 짧은 버튼도 신호로 인정하고, 상단 장바구니 링크는 신호로 보지 않습니다. 6초가 지나도 없으면 제목만으로 통과(마감까지 붙잡지 않음) |
 | `clickAddButton()` (신규) | 담기 후보가 0개면 최대 8초(`BUY_BAR_WAIT_MS`) 안에서 최대 4회(`ADD_RETRY_TRIES`) 재탐색. 구매 바가 그려진 뒤에도 한 번 더(SPA 재렌더 대응). '담기' 글자가 있는데 못 누른 경우는 즉시 중단 |
 | `SELLER_ENTRY_JS` | 구매 바 안의 `보기(77)`·`보기`(‘판매자’ 없이 숫자만), `판매처 보기/변경`, `다른 판매자`, `77명 보기`, `판매자 보기 77` 인정. **구매 바 밖의 '보기' 링크는 무시**. 글자로 못 찾으면 `vendor/seller/offer` 클래스·`offerList` 링크를 마지막 후보로. 실패해도 `bar_ready`·`bar_text`·`entry_candidates`(최대 15개) 반환 |
 | `ADD_BUTTON_JS.diag` | `bar_ready`·`bar_text`·`buttons`(구매 바·화면 아래쪽 버튼 글자 최대 15개, tag/label/cls/href/in_buy_bar/bottom) 추가 — 실패해도 화면 글자로 진단 가능 |
@@ -323,7 +323,7 @@ v2.11 실기기 테스트(`job_20261215_064256_0160`)가 **1.79초** 만에 `no_
 
 - 쿠팡 회귀: **82개 시나리오 534검사 통과 / 실패 0** (신규 [77]~[82])
 - 네이버 회귀: 30개 시나리오 **206검사 통과 / 실패 0**, Apps Script 큐 29/29
-- APK: `coupang-bridge-v2.12.apk` (2,277,795B, md5 `efebc2f4e85703c544da2a300f7f43ff`, sha256 `f3c4686943e5a422cb9ef539640ea0894e8f783d9da8fbdab8aa173220cd0f7b`),
+- APK: `coupang-bridge-v2.12.apk` (2,277,795B, md5 `217bdbead4016a422d6d29f1c422f037`, sha256 `caece2f9677d5b8f35dbba8ddc811ee26bd32729fa0b8550b1bd169b4f6ec295`),
   `apksigner verify` → `Verifies`(v2·v3), 인증서 SHA-256 `2d32567331866b6d72208178f015add12e05ac7d6a9797517e59cf55ebf13fa2`(v1.3~와 동일 → 덮어쓰기 설치 가능),
   `aapt dump badging` → `versionCode='21' versionName='2.12'`, dex 에 `item_id_mismatch`·`item_id_landed`·`entry_candidates`·`bar_ready`·`BUY_BAR_WAIT_MS`·`clickAddButton` 포함,
   `script.google.com`·`coupang_8`·`AKfycb`·`BRIDGE_TOKEN` **0건**(토큰 없는 공개 배포본)

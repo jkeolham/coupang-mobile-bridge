@@ -19,7 +19,7 @@ v2.11 실기기 테스트(`job_20261215_064256_0160`, `cart-add 8278400024 --ite
 - **구매 바를 기다린 뒤에 담기 탐색** (`CART_READY_JS` v2.12)
   - 순서: ① 알려진 담기 버튼/클래스 ② 구매 바 액션 글자(`장바구니 담기`·`구매하기`·`판매자 보기`·`판매처 보기`·
     `다른 판매자`·`보기(77)`·`품절`·`재고 없음`·`판매 불가`·`알림 신청`) ③ 구매 바 컨테이너(하단·고정)
-    ④ 화면 아래쪽의 짧은 버튼
+    ④ 하단 고정(position:fixed/sticky) 짧은 버튼 — 화면 아래쪽에 있을 뿐인 본문 버튼은 구매 바 신호로 보지 않습니다
   - 6초가 지나도 신호가 없으면 제목만 있어도 통과(마감까지 붙잡지 않음). 상단 장바구니 링크는 신호로 보지 않습니다
 - **담기 재탐색** (`clickAddButton()`)
   - 담기 후보가 0개면 최대 8초(`BUY_BAR_WAIT_MS`) 안에서 최대 4회(`ADD_RETRY_TRIES`) 다시 찾습니다.
@@ -49,6 +49,7 @@ v2.11 실기기 테스트(`job_20261215_064256_0160`, `cart-add 8278400024 --ite
 - APK: `versionCode 21` · `versionName 2.12` · `apksigner verify` → `Verifies` (v2·v3)
   - 이전 버전과 같은 키(인증서 SHA-256 `2d325673...`)로 서명 → 덮어쓰기 설치 가능
   - 공개 배포본(Apps Script URL·토큰 기본값 비움). dex·resources 에 `script.google.com`·`coupang_8`·`AKfycb`·`BRIDGE_TOKEN` **0건**
+  - `coupang-bridge-v2.12.apk` 2,277,795B · sha256 `caece2f9677d5b8f35dbba8ddc811ee26bd32729fa0b8550b1bd169b4f6ec295`
 
 ### 설치
 

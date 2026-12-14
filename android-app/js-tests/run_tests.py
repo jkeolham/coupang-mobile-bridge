@@ -1781,6 +1781,12 @@ def test_v212_cart_ready_waits_for_buy_bar():
     ctx3.eval("__mk('span',{'class':'btn-soldout','style':'top:748px;height:44px;width:120px'},'품절','.prod-buy-bar');")
     check('품절도 구매 바 신호', ready_value(ctx3) == 1, ready_value(ctx3))
 
+    # 하단에 있을 뿐인(고정 아님) 본문 버튼은 구매 바 신호가 아닙니다 — 조기 통과 방지
+    ctx4 = make_ctx(READY_TITLE_ONLY_HTML, 'https://m.coupang.com/vp/products/8278400024')
+    ctx4.eval("__mk('div',{'class':'prod-detail','style':'top:600px;height:120px;width:400px'},'','body');")
+    ctx4.eval("__mk('button',{'class':'review-more','style':'top:640px;height:40px;width:120px'},'후기 더보기','.prod-detail');")
+    check('고정 아닌 본문 버튼은 ready 0', ready_value(ctx4) == 0, ready_value(ctx4))
+
 
 def test_v212_diag_keeps_buy_bar_samples():
     print('[78] v2.12 담기 실패 진단: 구매 바 상태·화면 버튼 글자(최대 15개)를 debug 에 남긴다')

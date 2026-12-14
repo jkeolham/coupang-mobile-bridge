@@ -11,14 +11,14 @@ GitHub `v2.12` 릴리즈에 올린 **공개 배포본**. v2.11 과 같은 방식
   `PRODUCT_JS.cleanSeller` 의 `보기(77)` 오표기 수정. `versionCode` 20 → **21**, `versionName` "2.11" → **"2.12"**
 - 빌드: `local-script.properties` → `scriptUrl=` / `scriptToken=` (백업 후)
   `gradle --no-daemon --console=plain --max-workers=2 -Dorg.gradle.jvmargs="-Xmx1536m -Dfile.encoding=UTF-8" -x lintVitalRelease assembleRelease`
-  → **BUILD SUCCESSFUL in 47s** (unsigned 2,259,884B)
+  → **BUILD SUCCESSFUL in 47s** (unsigned 2,259,884B), 구매 바 신호 규칙을 '하단 고정'으로 좁힌 뒤 재빌드 **BUILD SUCCESSFUL in 32s**
 - 서명: `zipalign -p -f 4` → `apksigner sign --ks /workspace/.android/debug.keystore` (인증서 SHA-256 `2d325673…3fa2`, v1.3~와 동일)
 - `apksigner verify` → `Verifies`(v2 true / v3 true), `aapt dump badging` → `versionCode='21' versionName='2.12'`
 - **비밀값 미포함 확인**: `classes.dex`·`resources.arsc` 에서 `script.google.com`·`coupang_8cdade`·`AKfycbxo`·`BRIDGE_TOKEN` **0건**
 - **탑재 확인**: dex 에 `item_id_mismatch`(1) · `item_id_landed`(1) · `entry_candidates`(2) · `bar_ready`(4) ·
   `BUY_BAR_WAIT_MS`(1) · `clickAddButton`(1) · `판매처`(4) · `2.12`(29)
-- 결과물: `downloads/coupang-bridge-v2.12.apk` (2,277,795B, md5 `efebc2f4e85703c544da2a300f7f43ff`,
-  sha256 `f3c4686943e5a422cb9ef539640ea0894e8f783d9da8fbdab8aa173220cd0f7b`)
+- 결과물: `downloads/coupang-bridge-v2.12.apk` (2,277,795B, md5 `217bdbead4016a422d6d29f1c422f037`,
+  sha256 `caece2f9677d5b8f35dbba8ddc811ee26bd32729fa0b8550b1bd169b4f6ec295`)
 - 릴리즈 에셋 이름: `coupang-bridge-v2.12.apk` → https://github.com/jkeolham/coupang-mobile-bridge/releases/download/v2.12/coupang-bridge-v2.12.apk
 - 회귀 시험: 쿠팡 **82개 시나리오 534검사 통과 / 실패 0**, 네이버 **30개 시나리오 206검사 통과 / 실패 0**, Apps Script **29/29**
 - ⚠ 설정값 주의: 공개본은 기본 URL·토큰이 비어 있습니다. 앱 `[스크립트]` 저장 이력이 없는 기기는 설치 후 한 번 넣어야 합니다.
