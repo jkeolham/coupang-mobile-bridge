@@ -24,7 +24,7 @@
 - **결제 자동화 없음**: 검색 / 상품 상세 / 장바구니 담기까지만. 결제는 폰에서 직접.
 - **AI 개입 없음**: 큐에 쌓인 JSON 작업을 그대로 옮기는 얇은 중계만 있습니다.
 
-**앱 버전: v2.10** (`versionCode` 19) — 앱 화면 상단과 알림 제목, `GET /health` 의 `version` 필드에 같은 값이 나옵니다.
+**앱 버전: v2.11** (`versionCode` 20) — 앱 화면 상단과 알림 제목, `GET /health` 의 `version` 필드에 같은 값이 나옵니다.
 쿠팡 + **네이버 쇼핑(스마트스토어·브랜드스토어)** 을 한 앱·한 큐로 처리합니다.
 
 > 빌드 규칙(2026-12-12 사용자 지시): **사소한 수정이라도 빌드할 때마다 `versionName`·`versionCode` 를 올립니다.**
@@ -296,6 +296,42 @@ python3 may-client/coupang_bridge.py product 9747895127 --site naver --store non
   인증서 SHA-256 `2d32567331866b6d72208178f015add12e05ac7d6a9797517e59cf55ebf13fa2` (v1.3~v2.6과 동일 키 — 덮어쓰기 설치 가능)
 
 ---
+
+## v2.11 — 다중 판매자 상품('판매자 보기') 장바구니 담기 (2026-12-15)
+
+2026-12-15 06:18 실기기(v2.10)에서 `몬스터에너지 드링크 제로 슈거, 355ml, 24개`
+(`8278400024`)를 담으려다 `no_add_button` 으로 실패했습니다(`job_20261215_061803_0153`).
+`exact_text: 0` — 상품 페이지 어디에도 글자 그대로의 "장바구니 담기" 가 없었고, 같은 상품의
+`product` 응답은 `seller: 보기(77)`, `cart_button_text: 장바구니 담기` 처럼 **페이지 상태에 따라
+구매 바가 바뀌는**(다중 판매자 = '판매자 보기(77)') 상품이었습니다. 울트라 355ml 24개도 `판매자 보기(171)`.
+
+판매자 보기 상품은 **담기 버튼이 상품 페이지가 아니라 '판매자 보기'를 눌러 열리는 판매자 목록 안**에 있습니다.
+
+### 수정
+
+| 지점 | 변경 |
+|---|---|
+| `SELLER_ENTRY_JS` (신규) | 담기 버튼을 못 찾았을 때 `판매자 보기(77)`·`다른/전체 판매자 보기`·`판매자 선택/목록`·`판매자 77` 진입 버튼을 찾습니다. 괄호·`명` 안의 숫자는 걷어내고 비교하고, `판매자 다른 상품`·`판매자 특가`·`판매자 정보/문의/평점` 은 제외합니다. 구매 바 안·`vendor/seller/offer` 클래스·`offerList` 링크에 가점, 고른 요소를 `data-cb-seller="1"` 로 표시 |
+| `SELLER_ENTRY_CLICK_JS` (신규) | 표시해 둔 진입 버튼을 `pointerdown/mousedown/pointerup/mouseup`+`click` 으로 눌러 판매자 목록(바텀시트·레이어·페이지)을 엽니다 |
+| `SELLER_LIST_JS` (신규) | 열린 목록을 찾고(금액·`판매자`·`담기` 글자로 점수화, 같은 점수면 넓은 영역 = 목록), **담기 버튼이 있는 행**을 먼저 봅니다. 없으면 금액이 있는 판매자 링크/행(`vendorItemId`·`offerList`)을 행으로 봅니다. 품절·판매불가 행을 빼고 **화면 맨 위 첫 행**(쿠팡 기본 정렬)의 담기를 누르고, 담기 버튼이 없는 목록이면 그 행을 눌러 판매자 상품 화면으로 넘어갑니다 |
+| `cartAdd` (`CART_CLICK_JS` 실패 시) | ① 목록의 담기를 직접 눌렀으면(`cart_clicked`) 그 클릭을 담기 클릭으로 보고 `pollCartVerdict` 로 검증, ② 판매자 행을 눌렀으면(`row_clicked`) `CART_READY_JS` 로 화면 전환을 기다리고 (옵션이 요청됐다면 다시 맞춘 뒤) 담기 버튼을 다시 찾아 클릭. 목록 대기 4초(`SELLER_LIST_BUDGET_MS`)·판매자 상품 대기 8초(`SELLER_ROW_READY_MS`) |
+| 결과·진단 | 성공·실패 모두 `seller_flow`·`seller_entry`·`seller_rows`·`seller_mode`·`seller_pick`(선택된 판매자 행 글자)·`seller_price`·`seller_rocket` 을 남깁니다. 실패 시 `no_add_button` 아래에 `seller_flow` 진단(진입 후보·목록 열림·행 수·클릭 여부)이 붙습니다 |
+| 중복 담기 방지 | 목록의 담기를 눌러 담은 경우에는 시트 `담기` 2차 클릭 단계를 생략하고(`sellerCartClicked`), 이미 누른 행의 버튼에는 `data-cb-seller-pick="1"` 을 붙여 `CART_CONFIRM_CLICK_JS` 가 다시 누르지 않습니다(수량 2개가 되는 것을 막음) |
+
+### 검증 (v2.11)
+
+- 쿠팡 회귀: `python3 android-app/js-tests/run_tests.py` → **76개 시나리오 489검사 통과 / 실패 0**
+  (신규 [72] `판매자 보기(77)` 만 있는 페이지 → 목록 열어 첫 행 담기, [73] 담기 버튼 없는 행 목록 →첫 행 링크 클릭,
+   [74] 품절·판매불가 행 건너뛰기, [75] `판매자 다른 상품/특가/정보` 오인 방지, [76] cart_add 연결·결과 표시·재클릭 방지 소스 검사)
+- 네이버 회귀: `python3 android-app/js-tests/run_naver_tests.py` → **30개 시나리오 206검사 통과 / 실패 0**
+- Apps Script: `python3 apps-script/tests/queue_test.py` → 29/29 (재배포 불필요)
+- APK: `coupang-bridge-v2.11.apk` (2,273,699B, md5 `e446938209f4e006762b0e447cac6e11`),
+  `apksigner verify` → `Verifies`(v2·v3), 인증서 SHA-256 `2d32567331866b6d72208178f015add12e05ac7d6a9797517e59cf55ebf13fa2`(v1.3~와 동일 → 덮어쓰기 설치 가능)
+- `aapt dump badging` → `versionCode='20' versionName='2.11'`, dex 에 `seller_flow`·`sellerCartFlow`·`data-cb-seller`·`판매자 보기` 포함,
+  `script.google.com`·`coupang_8`·`AKfycb`·`BRIDGE_TOKEN` **0건**(토큰 없는 공개 배포본)
+
+> 남은 것: 폰에 v2.11을 덮어 설치한 뒤 `업데이트 확인` 이 `최신 버전입니다 (v2.11)` 을 보여 주는지,
+> `cart-add 8278400024 --item-id 23864855409` 가 `seller_flow: true` 와 함께 `confirmed: true` 로 담기는지 확인이 필요합니다.
 
 ## v2.10 — 옵션 오선택·단가 오파싱 수정 + GitHub Releases 인앱 업데이트 (2026-12-13)
 
@@ -802,7 +838,7 @@ python3 n100-relay/selftest_local.py
 # 2) Apps Script 큐 로직 (V8 필요: pip3 install py-mini-racer)
 python3 apps-script/tests/queue_test.py
 
-# 3) JS 파서·담기 판정·탐색 로직 (목업 DOM 71개 시나리오, py-mini-racer 필요)
+# 3) JS 파서·담기 판정·탐색 로직 (목업 DOM 76개 시나리오, py-mini-racer 필요)
 python3 android-app/js-tests/run_tests.py
 
 # 4) 네이버 쇼핑 엔진 (목업 DOM 30개 시나리오 206검사, py-mini-racer 필요)
@@ -815,6 +851,7 @@ python3 android-app/js-tests/run_naver_tests.py
 
 | 버전 | 날짜 | 내용 |
 |---|---|---|
+| v2.11 | 2026-12-15 | **다중 판매자 상품 담기**: 상품 페이지에 담기 버튼 없이 `판매자 보기(77)` 진입 버튼만 있는 상품(몬스터에너지 제로 슈거 355ml 24개)에서 `SELLER_ENTRY_JS` 로 진입 버튼을 찾아 누르고, `SELLER_LIST_JS` 로 판매자 목록(바텀시트·레이어·`offerList` 페이지)에서 품절을 뺀 **첫 행**의 `담기`를 누릅니다. 담기 버튼이 없는 목록은 첫 행을 눌러 판매자 상품 화면으로 넘어간 뒤 담기 버튼을 다시 찾습니다(`SELLER_ROW_READY_MS` 8초). 목록 담기를 누른 경우 2차 시트 클릭을 생략하고 `data-cb-seller-pick` 으로 재클릭을 막아 수량 2개가 되는 것을 방지합니다. 결과에 `seller_flow`·`seller_pick`·`seller_price` 등 판매자 정보를 남깁니다. 쿠팡 489검사, 네이버 206검사 |
 | v2.10 | 2026-12-13 | **옵션 오선택·단가 오파싱 수정 + 인앱 업데이트**: `OPTION_SELECT_JS` 에 `product_id` 가드를 넣어 후보를 감싼 링크의 상품번호가 요청 상품과 다르면(`foreign`) 제외하고, 추천·연관·캐러셀 영역을 빼고 옵션 영역 후보를 우선하며, `옵션 영역 클릭 → 옵션 선택 열기 → 전역 클릭` 순으로 바꿨습니다. 수량 토큰은 `24개`/`24캔` 처럼 단위까지 유지합니다. `PRODUCT_JS` 는 금액 뒤 단위가격(`237원 (100ml당)`)을 판매가로 집지 않습니다. **GitHub Releases 인앱 업데이트**: `AppUpdater` 가 `releases/latest` 의 `tag_name` 을 `BuildConfig.VERSION_NAME` 과 비교해 더 새 버전이면 `*.apk` 를 내려받아 `FileProvider` URI 로 설치 화면을 엽니다(`업데이트 확인` 버튼, `REQUEST_INSTALL_PACKAGES`, `res/xml/file_paths.xml`). 배포 URL·스크립트 토큰은 저장소에서 빼고 `local-script.properties`(git 제외)로 주입합니다. 쿠팡 455검사, 네이버 206검사 |
 | v2.9 | 2026-12-13 | **옵션(itemId) 보존·선택**: 검색 카드 링크의 `?itemId=`/`vendorItemId=`(또는 `data-item-*`)를 읽어 결과에 `item_id`·`vendor_item_id` 로 남기고 `url` 에도 붙입니다(`itemIdOf`). `product`·`cart_add` 가 `item_id`·`vendor_item_id`·`option`(옵션 이름)을 받아 `OPTION_SELECT_JS` 로 ①이미 선택 ②`<select>` ③목록 항목 클릭 ④옵션 선택 열기 순으로 옵션을 맞추고 `selected_option`·`option_selected`·`option_price`·`option_reason` 을 돌려줍니다. 옵션을 고르지 못하면 **담기를 중단**(기본 옵션 오담기 방지). `PRODUCT_JS` 는 단위가격(`100ml당 179원`)을 판매가로 집지 않습니다. `may-client` 에 `--item-id`/`--vendor-item-id`/`--option`. 쿠팡 415검사, 네이버 206검사 |
 | v2.8 | 2026-12-13 | **쿠팡 상품 딥링크 홈 리다이렉트 대응**: 쿠팡이 `/vp/products/{id}` 직접 접근을 `https://www.coupang.com/` 로 돌려보내는 상태에서 ① `isOnProductPage` 가 홈 착지를 상품으로 오판하던 v2.3 폴백을 고쳐(라이브 `location.href` 우선, 홈이면 실패) ② Referer 를 대상 호스트에 맞추고(`refererFor`, `DESKTOP_HOME_URL`) ③ 이동을 `직접 → 상품번호 검색 후 카드 클릭 → 반대 호스트` 순으로 재시도하며(`navigateToProductViaSearch`·`alternateHostUrl`·`canRetryNav`) ④ 실패를 `not_product_page`+`bounce`·`bounce_url`·`final_url`·`attempts[]` 로 정직하게 보고합니다. `waitForReady(stopOnHomeBounce)` 로 홈 튕김 시 즉시 탈출. `may-client` 의 `cart` 가 검색 결과 URL 을 함께 전달. 쿠팡 372검사, 네이버 206검사 유지 |

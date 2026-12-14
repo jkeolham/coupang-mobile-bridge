@@ -83,6 +83,12 @@ class CoupangWebEngine(private val webView: WebView) {
         const val OPTION_SELECT_TRIES = 5
         const val OPTION_READY_WAIT_MS = 6_000L
 
+        /** v2.11: 다중 판매자 — '판매자 보기'를 누른 뒤 판매자 목록이 뜨기를 기다리는 시간 */
+        const val SELLER_LIST_BUDGET_MS = 4_000L
+
+        /** v2.11: 판매자 행을 눌러 그 판매자의 상품 화면으로 넘어간 뒤 담기 버튼을 기다리는 시간 */
+        const val SELLER_ROW_READY_MS = 8_000L
+
         /**
          * v2.3: 상세 착지를 확인하지 못했을 때 URL 로 한 번 더 여는 최소 잔여 시간.
          * 이보다 시간이 적으면(다음 로드에 25초까지 걸릴 수 있음) 재로드를 걸지 않고 지금까지의
@@ -485,7 +491,7 @@ class CoupangWebEngine(private val webView: WebView) {
 
                 // v2.9: 옵션을 먼저 맞춥니다. 옵션명을 받았는데 그 옵션을 고르지 못했다면
                 //   기본 옵션(다른 용량)을 담아 버리는 사고를 막기 위해 클릭하지 않고 돌려보냅니다.
-                val optionInfo = if (!option.isNullOrBlank() || optionKey.isNotEmpty()) {
+                var optionInfo = if (!option.isNullOrBlank() || optionKey.isNotEmpty()) {
                     applyOption(option, optionKey, pid, deadline, CART_READY_JS)
                 } else JSONObject()
                 val optionRequested = !option.isNullOrBlank()
@@ -517,11 +523,44 @@ class CoupangWebEngine(private val webView: WebView) {
                     if (pre.has("cart_count") && !pre.isNull("cart_count")) pre.optInt("cart_count") else -1
 
                 // 2) 상품 페이지의 장바구니 버튼 클릭
-                val click = evalJson(ADD_BUTTON_JS + "\n" + CART_CLICK_JS)
+                var click = evalJson(ADD_BUTTON_JS + "\n" + CART_CLICK_JS)
                     ?: return@withLock error(
                         "cart_add", if (ready) "cart_button_not_found" else "load_timeout", started,
                         "장바구니 버튼을 찾지 못했습니다(로그인 필요 또는 품절일 수 있습니다)."
                     )
+
+                // 2-a) v2.11: 담기 버튼이 없고 '판매자 보기(77)' 같은 버튼만 있으면(다중 판매자 상품),
+                //   판매자 목록을 열어 그 안에서 담습니다. 목록의 담기를 직접 누르면 그 클릭을 담기 클릭으로 보고,
+                //   판매자 행을 눌러 상품 화면으로 넘어갔으면(또는 그 판매자가 선택됐으면) 담기 버튼을 다시 찾습니다.
+                var sellerInfo = JSONObject()
+                var sellerCartClicked = false
+                if (!click.optBoolean("clicked")) {
+                    sellerInfo = sellerCartFlow(pid, deadline)
+                    if (sellerInfo.optBoolean("used")) {
+                        if (sellerInfo.optBoolean("cart_clicked")) {
+                            sellerCartClicked = true
+                            click = JSONObject()
+                            click.put("ok", true)
+                            click.put("clicked", true)
+                            click.put("selector", "text:seller_cart")
+                            click.put("label", sellerInfo.optString("label"))
+                            click.put("href", "")
+                            click.put("in_buy_bar", false)
+                            click.put("cart_view_link", false)
+                            click.put("seller_flow", true)
+                        } else if (sellerInfo.optBoolean("row_clicked")) {
+                            BridgeState.log("판매자 선택 → 상품 화면 준비 대기: " + sellerInfo.optString("seller"))
+                            val rowDeadline = minOf(deadline, SystemClock.elapsedRealtime() + SELLER_ROW_READY_MS)
+                            waitForReady(CART_READY_JS, rowDeadline)
+                            // 판매자 상품으로 화면이 바뀌었으면 옵션을 다시 맞춥니다.
+                            if (optionRequested && !onErrorPage()) {
+                                val again = applyOption(option, optionKey, pid, deadline, CART_READY_JS)
+                                if (again.optBoolean("selected")) optionInfo = again
+                            }
+                            click = evalJson(ADD_BUTTON_JS + "\n" + CART_CLICK_JS) ?: JSONObject()
+                        }
+                    }
+                }
                 if (!click.optBoolean("clicked")) {
                     click.put("type", "cart_add")
                     click.put("product_id", pid)
@@ -530,6 +569,7 @@ class CoupangWebEngine(private val webView: WebView) {
                     click.put("final_url", landingUrl())
                     if (attempts.isNotEmpty()) click.put("attempts", attemptsJson())
                     click.put("elapsed_ms", elapsed(started))
+                    if (sellerInfo.length() > 0) click.put("seller_flow", sellerInfo)
                     click.put("message", "장바구니 버튼을 찾지 못했습니다.")
                     return@withLock click
                 }
@@ -559,7 +599,7 @@ class CoupangWebEngine(private val webView: WebView) {
 
                 // 3) 옵션/확인 바텀시트가 떠서 아직 담기지 않았다면, 시트의 '장바구니 담기'를 한 번 더
                 var secondClick = JSONObject()
-                if (!verify.optBoolean("confirmed") && !verify.optBoolean("login_required")) {
+                if (!verify.optBoolean("confirmed") && !verify.optBoolean("login_required") && !sellerCartClicked) {
                     secondClick = evalJson(CART_CONFIRM_CLICK_JS) ?: JSONObject()
                     if (secondClick.optBoolean("clicked")) {
                         verify = pollCartVerdict(pid, verdictBudget(4_500L))
@@ -595,6 +635,16 @@ class CoupangWebEngine(private val webView: WebView) {
                 if (optionKey.isNotEmpty()) out.put("item_id", optionKey)
                 attachOption(out, optionInfo)
                 out.put("quantity_applied", qty == 1)
+                // v2.11: 다중 판매자 흐름으로 담았는지(어느 판매자를 골랐는지) 함께 남깁니다.
+                if (sellerInfo.length() > 0) {
+                    out.put("seller_flow", true)
+                    out.put("seller_entry", sellerInfo.optString("entry_label"))
+                    out.put("seller_rows", sellerInfo.optInt("rows"))
+                    out.put("seller_mode", sellerInfo.optString("mode"))
+                    out.put("seller_pick", sellerInfo.optString("seller"))
+                    out.put("seller_price", sellerInfo.optInt("price"))
+                    out.put("seller_rocket", sellerInfo.optBoolean("rocket"))
+                }
                 if (qty > 1) out.put("quantity_note", "수량은 장바구니 화면에서 조절됩니다(상세페이지 스테퍼는 자동화하지 않음).")
                 out.put("url", lastPageUrl)
                 out.put("final_url", landingUrl())
@@ -677,6 +727,72 @@ class CoupangWebEngine(private val webView: WebView) {
             if (SystemClock.elapsedRealtime() >= deadline) return last
             sleepQuietly(350)
         }
+    }
+
+    /**
+     * v2.11: 다중 판매자 상품(예: '몬스터에너지 제로 슈거 355ml 24개 · 판매자 보기(77)')에서 담기.
+     *   상품 페이지에 담기 버튼이 없고 '판매자 보기' 진입 버튼만 있을 때:
+     *   ① 진입 버튼을 눌러 판매자 목록(바텀시트·레이어·페이지)이 뜨기를 기다리고
+     *   ② 목록의 첫 행(쿠팡 기본 정렬, 품절 제외)에서 담기를 누르거나 그 행을 눌러 판매자의 상품 화면으로 넘어갑니다.
+     *   돌려주는 값: used(진입 버튼을 찾았는지) · entry_label · opened(목록 열림) · mode(cart_button|row) ·
+     *               clicked · cart_clicked · row_clicked · label · price · seller · rocket · rows
+     *   실제 담김 여부는 호출부의 pollCartVerdict 가 확인합니다.
+     */
+    private fun sellerCartFlow(pid: String, deadline: Long): JSONObject {
+        val info = JSONObject()
+        info.put("used", false)
+        val entry = evalJson(SELLER_ENTRY_JS) ?: return info
+        info.put("entry_found", entry.optBoolean("found"))
+        info.put("entry_label", entry.optString("label"))
+        info.put("entry_candidates", entry.optJSONArray("candidates") ?: JSONArray())
+        if (!entry.optBoolean("found")) {
+            BridgeState.log("담기 버튼도 '판매자 보기' 진입 버튼도 없습니다 → " + pid)
+            return info
+        }
+        info.put("used", true)
+        val entryClick = evalJson(SELLER_ENTRY_CLICK_JS) ?: JSONObject()
+        info.put("entry_clicked", entryClick.optBoolean("clicked"))
+        if (!entryClick.optBoolean("clicked")) {
+            info.put("opened", false)
+            return info
+        }
+        BridgeState.log(
+            "다중 판매자: '" + entry.optString("label") + "' 클릭 → 판매자 목록 대기"
+        )
+
+        val limit = minOf(deadline, SystemClock.elapsedRealtime() + SELLER_LIST_BUDGET_MS)
+        var last = JSONObject()
+        while (SystemClock.elapsedRealtime() < limit) {
+            val one = evalJson(SELLER_LIST_JS)
+            if (one != null) {
+                last = one
+                if (one.optBoolean("open") && one.optBoolean("clicked")) break
+            }
+            sleepQuietly(500)
+        }
+        info.put("opened", last.optBoolean("open"))
+        info.put("mode", last.optString("mode"))
+        info.put("rows", last.optInt("rows"))
+        info.put("clicked", last.optBoolean("clicked"))
+        info.put("cart_clicked", last.optBoolean("cart_clicked"))
+        info.put("row_clicked", last.optBoolean("row_clicked"))
+        info.put("label", last.optString("label"))
+        info.put("price", last.optInt("price"))
+        info.put("seller", last.optString("seller"))
+        info.put("rocket", last.optBoolean("rocket"))
+        if (last.optString("layer_text").isNotEmpty()) info.put("layer_text", last.optString("layer_text"))
+        if (last.optString("error").isNotEmpty()) info.put("error", last.optString("error"))
+        if (last.optBoolean("clicked")) {
+            BridgeState.log(
+                "판매자 목록 " + last.optInt("rows") + "행 · " + last.optString("mode") +
+                    " 클릭 · " + last.optString("seller").take(40)
+            )
+        } else if (last.optBoolean("open")) {
+            BridgeState.log("판매자 목록은 열렸지만 담을 행을 누르지 못했습니다(행 " + last.optInt("rows") + "개)")
+        } else {
+            BridgeState.log("'판매자 보기'를 눌렀지만 판매자 목록이 열리지 않았습니다 → " + pid)
+        }
+        return info
     }
 
     /** 사용자가 화면에서 보는 페이지를 갱신합니다(서버 요청 없이). */
@@ -2956,6 +3072,292 @@ class CoupangWebEngine(private val webView: WebView) {
         })()
     """.trimIndent()
 
+    /**
+     * v2.11: 다중 판매자 상품의 진입 버튼 탐색기.
+     *   쿠팡 다중 판매자 상품(예: '몬스터에너지 제로 슈거 355ml 24개', 판매자 보기(77))은
+     *   하단 구매 바에 '장바구니 담기' 대신 **'판매자 보기(77)'** 만 두고, 담기 버튼은
+     *   그 버튼을 눌러 열리는 판매자 목록 안에 있습니다. 그래서 담기 버튼을 못 찾았을 때는
+     *   ① 이 진입 버튼을 찾아 누르고 ② 목록(바텀시트/레이어/페이지)의 행에서 담기를 누릅니다.
+     *   - 인정하는 글자: '판매자 보기', '다른/전체 판매자 보기', '판매자 전체 보기', '판매자 선택/목록', '판매자 77'
+     *     (괄호·'명' 안의 숫자는 걷어내고 비교합니다)
+     *   - 제외: '판매자 다른 상품'(다른 상품 목록), '판매자 특가'(기획전), '판매자 정보/문의/평점'
+     *   - 고른 요소는 data-cb-seller="1" 로 표시해 두고 [_SELLER_ENTRY_CLICK_JS] 가 누릅니다.
+     */
+    private val SELLER_ENTRY_JS = """
+        (function () {
+          try {
+            var H = window.__cbCart;
+            if (!H) return JSON.stringify({ ok: false, found: false, error: 'cart_helper_missing' });
+
+            function entryBase(t) {
+              var s = String(t == null ? '' : t).replace(/\s+/g, ' ').trim();
+              if (!s || s.length > 30) return '';
+              if (/상품|특가|정보|문의|평점|리뷰|에게|스토어|샵|브랜드|배송|쿠폰/.test(s)) return '';
+              // "판매자 보기(77)" / "판매자 보기 (77명)" / "판매자 77" → 숫자·괄호를 걷어냅니다.
+              var base = s.replace(/[\(\[\{]\s*[0-9]{1,4}\s*[명]?\s*[\)\]\}]/g, ' ')
+                          .replace(/[0-9]{1,4}\s*명/g, ' ')
+                          .replace(/\s+/g, ' ').trim();
+              if (/^판매자\s*보기$/.test(base)) return base;
+              if (/^(다른|전체)\s*판매자\s*보기$/.test(base)) return base;
+              if (/^판매자\s*(전체\s*보기|모두\s*보기|목록\s*보기)$/.test(base)) return base;
+              if (/^판매자\s*(선택|목록|고르기)$/.test(base)) return base;
+              if (/^판매자\s*[0-9]{1,4}\s*(명|개)?$/.test(s)) return s;
+              return '';
+            }
+            function score(el) {
+              if (!el) return -1;
+              var tag = String(el.tagName || '').toUpperCase();
+              if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return -1;
+              if (!H.visible(el)) return -1;
+              if (el.disabled === true) return -1;
+              var t = H.labelOf(el);
+              var base = '';
+              try { base = entryBase(t); } catch (e) { base = ''; }
+              if (!base) return -1;
+              var s = 60;
+              if (H.inBuyArea(el)) s += 30;
+              if (tag === 'BUTTON' || tag === 'A') s += 16;
+              var role = '';
+              try { role = String((el.getAttribute && el.getAttribute('role')) || ''); } catch (e) {}
+              if (role === 'button') s += 12;
+              if (/vendor|seller|offer/i.test(H.classOf(el))) s += 14;
+              var href = H.hrefOf(el);
+              if (/offerList|vendorItem|vendors?/i.test(href)) s += 10;
+              s += Math.min(H.depth(el), 12);
+              return s;
+            }
+            var cands = [];
+            var seen = [];
+            function offer(el) {
+              if (!el) return;
+              for (var i = 0; i < seen.length; i++) { if (seen[i] === el) return; }
+              var sc = score(el);
+              if (sc <= 0) return;
+              seen.push(el);
+              cands.push({ el: el, score: sc, label: H.labelOf(el), tag: String(el.tagName || '').toUpperCase() });
+            }
+            var all = document.querySelectorAll('button, a, [role="button"]');
+            for (var k = 0; k < all.length; k++) offer(all[k]);
+            var loose = document.querySelectorAll('div, span');
+            for (var m = 0; m < loose.length && m < 30000; m++) {
+              var el = loose[m];
+              if (H.kids(el).length > 3) continue;
+              var t = H.norm(el.innerText || el.textContent);
+              if (!t || t.length > 30) continue;
+              var base = '';
+              try { base = entryBase(t); } catch (e) { base = ''; }
+              if (!base) continue;
+              offer(el);
+            }
+            cands.sort(function (a, b) { return b.score - a.score; });
+            var brief = [];
+            for (var c = 0; c < cands.length && c < 5; c++) {
+              brief.push({ tag: cands[c].tag, label: cands[c].label, score: cands[c].score,
+                href: H.hrefOf(cands[c].el), cls: H.classOf(cands[c].el).slice(0, 60) });
+            }
+            var best = cands.length ? cands[0] : null;
+            if (best) { try { best.el.setAttribute('data-cb-seller', '1'); } catch (e) {} }
+            return JSON.stringify({ ok: true, found: !!best, label: best ? best.label : '',
+              score: best ? best.score : 0, candidates: brief, total: cands.length });
+          } catch (e) {
+            return JSON.stringify({ ok: false, found: false, error: String(e) });
+          }
+        })()
+    """.trimIndent()
+
+    /** v2.11: [_SELLER_ENTRY_JS] 가 data-cb-seller 로 표시한 '판매자 보기' 버튼을 누릅니다. */
+    private val SELLER_ENTRY_CLICK_JS = """
+        (function () {
+          try {
+            var el = null;
+            try { el = document.querySelector('[data-cb-seller="1"]'); } catch (e) {}
+            if (!el) return JSON.stringify({ ok: true, clicked: false, reason: 'entry_missing' });
+            try { el.scrollIntoView({ block: 'center' }); } catch (e) {}
+            function fire(target, type) {
+              try { target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, view: window })); return true; } catch (e) { return false; }
+            }
+            var tag = String(el.tagName || '').toUpperCase();
+            var clicked = false;
+            if (tag !== 'BUTTON' && tag !== 'A' && tag !== 'INPUT') {
+              fire(el, 'pointerdown'); fire(el, 'mousedown'); fire(el, 'pointerup'); fire(el, 'mouseup');
+            }
+            try { el.click(); clicked = true; } catch (e) {}
+            if (!clicked) clicked = fire(el, 'click');
+            var label = '';
+            try { label = String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 40); } catch (e) {}
+            var href = '';
+            try { href = String((el.getAttribute && el.getAttribute('href')) || ''); } catch (e) {}
+            try {
+              if (el.removeAttribute) el.removeAttribute('data-cb-seller');
+              else el.setAttribute('data-cb-seller', '0');
+            } catch (e) {
+              try { el.setAttribute('data-cb-seller', '0'); } catch (e2) {}
+            }
+            return JSON.stringify({ ok: true, clicked: clicked, label: label, href: href,
+              tag: String(el.tagName || '').toUpperCase() });
+          } catch (e) {
+            return JSON.stringify({ ok: false, clicked: false, error: String(e) });
+          }
+        })()
+    """.trimIndent()
+
+    /**
+     * v2.11: 열린 판매자 목록을 읽고 그 안에서 담을 판매자를 골라 클릭합니다.
+     *   - 목록이 뜬 곳: ① 화면에 뜬 레이어/바텀시트(금액·'판매자'·'담기' 글자로 판별) ② 판매자 목록 페이지(offerList)
+     *   - 행: '장바구니 담기'/'담기' 버튼을 품고 금액('N,NNN원')이 있는 요소. 담기 버튼이 없는 목록은
+     *     금액이 있는 판매자 링크/행을 행으로 봅니다.
+     *   - 고르는 순서: 품절·판매불가 행을 빼고 **화면 맨 위 첫 행**(쿠팡 기본 정렬 → 사용자가 목록을 열었을 때 첫 줄)
+     *   - 담기 버튼이 있으면 그것을, 없으면 행을 눌러 그 판매자의 상품 화면으로 넘어가게 합니다.
+     *   결과의 clicked/cart_clicked/row_clicked 로 다음 단계(Kotlin)를 정합니다.
+     */
+    private val SELLER_LIST_JS = """
+        (function () {
+          try {
+            var H = window.__cbCart;
+            if (!H) return JSON.stringify({ ok: false, open: false, error: 'cart_helper_missing' });
+
+            function norm(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); }
+            function textOf(el) { try { return norm(el.innerText || el.textContent || ''); } catch (e) { return ''; } }
+            function moneyOf(s) {
+              var m = norm(s).match(/([0-9][0-9,]{2,})\s*원/);
+              return m ? parseInt(m[1].replace(/,/g, ''), 10) : null;
+            }
+            function moneyCount(s) { return (String(s || '').match(/[0-9][0-9,]{2,}\s*원/g) || []).length; }
+            function isSoldOut(t) { return /품절|판매\s*불가|판매\s*종료|일시\s*품절/.test(String(t || '')); }
+            function isAddLabel(t) {
+              var s = norm(t);
+              if (!s || s.length > 14) return false;
+              return /^(장바구니\s*담기|장바구니에\s*담기|장바구니\s*추가|장바구니\s*넣기|담기)$/.test(s);
+            }
+            function clickEl(el) {
+              if (!el) return false;
+              function fire(target, type) {
+                try { target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, view: window })); return true; } catch (e) { return false; }
+              }
+              var tag = String(el.tagName || '').toUpperCase();
+              var clicked = false;
+              if (tag !== 'BUTTON' && tag !== 'A' && tag !== 'INPUT') {
+                fire(el, 'pointerdown'); fire(el, 'mousedown'); fire(el, 'pointerup'); fire(el, 'mouseup');
+              }
+              try { el.click(); clicked = true; } catch (e) {}
+              if (!clicked) clicked = fire(el, 'click');
+              return clicked;
+            }
+
+            // 1) 목록이 뜬 곳 — 레이어/바텀시트 중 금액·'판매자'·'담기' 가 많은 곳
+            var LAYER = '[role="dialog"], [aria-modal="true"], [class*="layer"], [class*="Layer"], [class*="modal"], [class*="Modal"], [class*="sheet"], [class*="Sheet"], [class*="popup"], [class*="Popup"], [class*="vendor"], [class*="Vendor"], [class*="seller"], [class*="Seller"], [class*="offer"], [class*="Offer"]';
+            var onOfferPage = /offerList|vendors?|vendorItemList/i.test(String(location.href || ''));
+            var layers = document.querySelectorAll(LAYER);
+            var scope = null;
+            var bestKey = 0;
+            var layerCount = 0;
+            for (var i = 0; i < layers.length && i < 80; i++) {
+              var el = layers[i];
+              if (!H.visible(el)) continue;
+              var t = textOf(el);
+              if (t.length < 6 || t.length > 6000) continue;
+              var mc = moneyCount(t);
+              if (mc < 1) continue;
+              layerCount++;
+              var sc = Math.min(mc, 5);
+              if (/판매자/.test(t)) sc += 3;
+              if (/장바구니\s*담기|담기/.test(t)) sc += 3;
+              if (sc < 3) continue;
+              // 점수가 높은 것 우선, 같은 점수면 넓은 영역(목록 컨테이너) 우선 — 행 하나를 목록으로 오인하지 않도록.
+              var r = H.rect(el);
+              var area = r ? (r.width * r.height) : 0;
+              var key = sc * 1000000000 + Math.min(area, 900000000);
+              if (key > bestKey) {
+                bestKey = key;
+                scope = el;
+              }
+            }
+            if (!scope && onOfferPage && document.body) scope = document.body;
+            if (!scope) return JSON.stringify({ ok: true, open: false, rows: 0, layers: layerCount,
+              on_offer_page: onOfferPage });
+
+            // 2) 행 — '담기' 버튼을 품고 금액이 있는 요소
+            var btns = scope.querySelectorAll('button, a, [role="button"], div, span');
+            var rows = [];
+            for (var b = 0; b < btns.length && b < 8000; b++) {
+              var btn = btns[b];
+              var label = textOf(btn);
+              if (!isAddLabel(label)) continue;
+              if (!H.visible(btn)) continue;
+              if (btn.disabled === true) continue;
+              var row = btn;
+              for (var up = 0; up < 5 && row && row !== scope; up++) {
+                if (/[0-9][0-9,]{2,}\s*원/.test(textOf(row))) break;
+                row = row.parentElement;
+              }
+              if (!row) row = btn;
+              var rt = textOf(row);
+              var rec = H.rect(row);
+              rows.push({ row: row, btn: btn, label: '담기', price: moneyOf(rt), text: rt.slice(0, 90),
+                rocket: /로켓/.test(rt), top: rec ? rec.top : 0, left: rec ? rec.left : 0 });
+            }
+            var mode = 'cart_button';
+            if (!rows.length) {
+              // 담기 버튼이 없이 행을 누르면 그 판매자의 상품으로 넘어가는 목록
+              mode = 'row';
+              var cands = scope.querySelectorAll('a[href*="vendorItemId"], a[href*="offerList"], [class*="vendor"], [class*="seller"], [class*="offer"], li');
+              for (var c = 0; c < cands.length && c < 600; c++) {
+                var cand = cands[c];
+                if (!H.visible(cand)) continue;
+                var ct = textOf(cand);
+                if (!/[0-9][0-9,]{2,}\s*원/.test(ct)) continue;
+                if (ct.length > 200) continue;
+                var link = null;
+                try { link = cand.querySelector('a[href]'); } catch (e) {}
+                // 목록 전체를 감싼 컨테이너(링크가 여러 개)는 행이 아니라 목록입니다.
+                try { if (cand.querySelectorAll && cand.querySelectorAll('a[href]').length > 1) continue; } catch (e) {}
+                var cr = H.rect(cand);
+                rows.push({ row: cand, btn: link || cand, label: '', price: moneyOf(ct), text: ct.slice(0, 90),
+                  rocket: /로켓/.test(ct), top: cr ? cr.top : 0, left: cr ? cr.left : 0 });
+              }
+            }
+            // 같은 행(조상·자손 중복) 정리 — 바깥 행만 남깁니다
+            var uniq = [];
+            for (var u = 0; u < rows.length; u++) {
+              var dup = false;
+              for (var v = 0; v < uniq.length; v++) {
+                var keep = uniq[v].row, cand2 = rows[u].row, p = cand2, related = false;
+                for (var d = 0; d < 10 && p; d++) { if (p === keep) { related = true; break; } p = p.parentElement; }
+                p = keep;
+                for (var d2 = 0; d2 < 10 && p; d2++) { if (p === cand2) { related = true; break; } p = p.parentElement; }
+                if (related) { dup = true; break; }
+              }
+              if (!dup) uniq.push(rows[u]);
+            }
+            rows = uniq;
+            // 품절·판매불가 행 제외
+            var live = [];
+            for (var q = 0; q < rows.length; q++) { if (!isSoldOut(rows[q].text)) live.push(rows[q]); }
+            if (!live.length) live = rows;
+            if (!live.length) {
+              return JSON.stringify({ ok: true, open: true, mode: mode, rows: 0, clicked: false,
+                layer_text: textOf(scope).slice(0, 240) });
+            }
+            // 화면 위쪽 순서(쿠팡 기본 정렬)로 정렬
+            live.sort(function (a, b2) { return (a.top - b2.top) || (a.left - b2.left); });
+
+            // 3) 고르기 — 품절을 뺀 뒤 **화면 맨 위 행**(쿠팡 기본 정렬 = 사람이 목록을 열었을 때 첫 줄)
+            var pick = live[0];
+            try { if (pick.btn.scrollIntoView) pick.btn.scrollIntoView({ block: 'center' }); } catch (e) {}
+            var clicked = clickEl(pick.btn);
+            if (clicked && pick.btn.setAttribute) {
+              try { pick.btn.setAttribute('data-cb-seller-pick', '1'); } catch (e) {}
+            }
+            return JSON.stringify({ ok: true, open: true, mode: mode, clicked: clicked, rows: live.length,
+              label: pick.label || 'row', price: pick.price, seller: pick.text, rocket: !!pick.rocket,
+              cart_clicked: !!(clicked && mode === 'cart_button'), row_clicked: !!(clicked && mode === 'row'),
+              tag: String(pick.btn.tagName || '').toUpperCase() });
+          } catch (e) {
+            return JSON.stringify({ ok: false, open: false, error: String(e) });
+          }
+        })()
+    """.trimIndent()
+
     private val CART_CONFIRM_CLICK_JS = """
         (function () {
           try {
@@ -2992,6 +3394,8 @@ class CoupangWebEngine(private val webView: WebView) {
               if (el.disabled === true) continue;
               try { if (el.getAttribute && el.getAttribute('aria-disabled') === 'true') continue; } catch (e) {}
               try { if (el.getAttribute && el.getAttribute('data-cb-main') === '1') continue; } catch (e) {}
+              // v2.11: 판매자 목록에서 이미 누른 행의 담기 버튼은 다시 누르지 않습니다(수량 2개로 늘어나는 것을 막음).
+              try { if (el.getAttribute && el.getAttribute('data-cb-seller-pick') === '1') continue; } catch (e) {}
               var lh = '';
               try { lh = String((el.getAttribute && el.getAttribute('href')) || ''); } catch (e) {}
               if (/cartview|cart\.pkg|cart\.coupang\.com|\/nm\/cart/i.test(lh)) continue;
@@ -3017,6 +3421,7 @@ class CoupangWebEngine(private val webView: WebView) {
                 if (!visible(cand)) continue;
                 if (!inLayer(cand)) continue;
                 try { if (cand.getAttribute && cand.getAttribute('data-cb-main') === '1') continue; } catch (e) {}
+                try { if (cand.getAttribute && cand.getAttribute('data-cb-seller-pick') === '1') continue; } catch (e) {}
                 var ch = '';
                 try { ch = String((cand.getAttribute && cand.getAttribute('href')) || ''); } catch (e) {}
                 if (/cartview|cart\.pkg|cart\.coupang\.com|\/nm\/cart/i.test(ch)) continue;

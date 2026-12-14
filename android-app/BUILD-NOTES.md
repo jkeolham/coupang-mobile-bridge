@@ -1,3 +1,27 @@
+# 빌드 메모 (2026-12-15 v2.11 다중 판매자 대응 — 설정값 비운 공개 배포본)
+
+GitHub `v2.11` 릴리즈에 올린 **공개 배포본**. v2.10 과 같은 방식으로
+`android-app/local-script.properties` 만 비운 상태로 빌드한 뒤 원본으로 복원했습니다(백업: `/workspace/.android-build/local-script.properties.bak`).
+
+- 변경: `CoupangWebEngine.kt` 에 `SELLER_ENTRY_JS`·`SELLER_ENTRY_CLICK_JS`·`SELLER_LIST_JS`·`sellerCartFlow()` 추가,
+  `cartAdd` 가 담기 버튼을 못 찾으면 판매자 목록 흐름을 타고, 결과·실패 진단에 `seller_flow` 를 남깁니다.
+  `app/build.gradle.kts` `versionCode` 19 → **20**, `versionName` "2.10" → **"2.11"**
+- 빌드: `local-script.properties` → `scriptUrl=` / `scriptToken=` (백업 후)
+  `gradle --no-daemon --console=plain --max-workers=2 -Dorg.gradle.jvmargs="-Xmx1536m -Dfile.encoding=UTF-8" -x lintVitalRelease assembleRelease`
+  → **BUILD SUCCESSFUL in 1m 14s** (unsigned 2,255,376B)
+- 서명: `zipalign -p -f 4` → `apksigner sign --ks ~/.android/debug.keystore` (인증서 SHA-256 `2d325673…3fa2`, v1.3~와 동일)
+- `apksigner verify` → `Verifies`(v2 true / v3 true), `aapt dump badging` → `versionCode='20' versionName='2.11'`
+- **비밀값 미포함 확인**: `classes.dex`·`resources.arsc` 에서 `script.google.com`·`coupang_8`·`AKfycb`·`BRIDGE_TOKEN` **0건**
+- **탑재 확인**: dex 에 `seller_flow`(1) · `sellerCartFlow`(1) · `data-cb-seller`(8) · `판매자 보기`(4) · `2.11`(4)
+- 결과물: `downloads/coupang-bridge-v2.11.apk` (2,273,699B, md5 `e446938209f4e006762b0e447cac6e11`,
+  sha256 `ae45aa96772354538d3dfabfbf6368723b55799ce4cab189116157820a863506`)
+- 릴리즈 에셋 이름: `coupang-bridge-v2.11.apk` → https://github.com/jkeolham/coupang-mobile-bridge/releases/download/v2.11/coupang-bridge-v2.11.apk
+- 회귀 시험: 쿠팡 **76개 시나리오 489검사 통과 / 실패 0**, 네이버 **30개 시나리오 206검사 통과 / 실패 0**,
+  Apps Script **29/29**
+- ⚠ 설정값 주의: 공개본은 기본 URL·토큰이 비어 있습니다. 앱 `[스크립트]` 저장 이력이 없는 기기는 설치 후 한 번 넣어야 합니다.
+
+---
+
 # 빌드 메모 (2026-12-14 00:01 v2.10 공개 릴리즈 APK — 설정값 비운 배포본)
 
 GitHub `v2.10` 릴리즈에 올린 **공개 배포본**. 소스는 `0ac44c0`(v2.10) 그대로이고

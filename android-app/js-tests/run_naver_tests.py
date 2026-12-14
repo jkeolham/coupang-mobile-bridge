@@ -843,8 +843,8 @@ def test_sources():
     check('BridgeState: naver 상태', 'naverLogin' in state and 'naverSnapshot' in state)
 
     gradle = read(GRADLE)
-    check('versionName 2.10', 'versionName = "2.10"' in gradle)
-    check('versionCode 19', 'versionCode = 19' in gradle)
+    check('versionName 2.11', 'versionName = "2.11"' in gradle)
+    check('versionCode 20', 'versionCode = 20' in gradle)
 
     naver = read(NAVER_KT)
     check('v2.6: about:blank 로 직전 화면 비우기', 'webView().loadUrl("about:blank")' in naver)

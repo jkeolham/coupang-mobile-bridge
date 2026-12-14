@@ -972,8 +972,8 @@ def test_v22_browser_disguise_source():
 
     gradle = open(os.path.join(ROOT, 'android-app/app/build.gradle.kts'), encoding='utf-8').read()
     check('androidx.webkit 의존성', 'androidx.webkit:webkit:1.11.0' in gradle, None)
-    check('versionName 2.10', 'versionName = "2.10"' in gradle, None)
-    check('versionCode 19', 'versionCode = 19' in gradle, None)
+    check('versionName 2.11', 'versionName = "2.11"' in gradle, None)
+    check('versionCode 20', 'versionCode = 20' in gradle, None)
 
     raw = ('Mozilla/5.0 (Linux; Android 14; SM-F966N Build/UP1A.231005.007; wv) '
            'AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/130.0.0.0 Mobile Safari/537.36')
@@ -1122,8 +1122,8 @@ def test_v23_product_landing_and_budget_source():
     check('예산 부족 시 시작 안 함', 'remaining < MIN_JOB_MS' in jr, None)
 
     gradle = open(os.path.join(ROOT, 'android-app/app/build.gradle.kts'), encoding='utf-8').read()
-    check('versionName 2.10', 'versionName = "2.10"' in gradle, None)
-    check('versionCode 19', 'versionCode = 19' in gradle, None)
+    check('versionName 2.11', 'versionName = "2.11"' in gradle, None)
+    check('versionCode 20', 'versionCode = 20' in gradle, None)
 
 
 # ---------------------------------------------------------------------------
@@ -1190,8 +1190,8 @@ def test_v24_push_worker_source():
     check('작업 알림 문구', 'worker_notification_title' in strings and 'worker_channel_name' in strings, None)
 
     gradle = open(os.path.join(ROOT, 'android-app/app/build.gradle.kts'), encoding='utf-8').read()
-    check('versionName 2.10', 'versionName = "2.10"' in gradle, None)
-    check('versionCode 19', 'versionCode = 19' in gradle, None)
+    check('versionName 2.11', 'versionName = "2.11"' in gradle, None)
+    check('versionCode 20', 'versionCode = 20' in gradle, None)
 
 
 def test_v24_chrome_error_detection_source():
@@ -1588,6 +1588,145 @@ def test_v210_updater_source():
     check('.gitignore local-script.properties', 'local-script.properties' in ign, None)
     check('.gitignore *.jks', '*.jks' in ign, None)
 
+# ---------------------------------------------------------------------------
+# v2.11: 다중 판매자 상품('판매자 보기(77)') 장바구니 담기
+#   실기기(2026-12-15 06:18, job_20261215_061803_0153)에서 '몬스터에너지 제로 슈거 355ml 24개' 가
+#   다중 판매자 상품이라 상품 페이지에 담기 버튼이 없고 `no_add_button` 으로 실패했습니다.
+#   → '판매자 보기'를 눌러 판매자 목록을 열고 그 첫 행에서 담습니다.
+# ---------------------------------------------------------------------------
+MULTI_SELLER_HTML = """<html><head><title>몬스터에너지 드링크 제로 슈거, 355ml, 24개 - 쿠팡!</title></head><body>
+<header class="twc-gnb"><a href="https://m.coupang.com/nm/cart" class="gnb-cart"><span class="cart-count">1</span></a></header>
+<h1 class="prod-buy-header__title">몬스터에너지 드링크 제로 슈거, 355ml, 24개</h1>
+<div class="prod-buy-header__price"><span class="prod-origin-price">47,000원</span><span class="prod-sale-price">31,480원</span><span class="prod-unit-price">(100ml당 369원)</span></div>
+<div class="prod-seller-card">판매자 보기(77)</div>
+<div class="prod-buy-bar" style="position:fixed;top:740px;height:60px">
+  <div class="buy-box" style="top:748px;height:44px;width:120px"><span class="btn-seller" style="top:748px;height:40px;width:100px">판매자 보기(77)</span></div>
+</div>
+</body></html>"""
+
+DECOY_SELLER_HTML = """<html><head><title>몬스터에너지 드링크 제로 슈거 - 쿠팡!</title></head><body>
+<h1 class="prod-buy-header__title">몬스터에너지 드링크 제로 슈거</h1>
+<a href="https://m.coupang.com/np/search?q=%EB%AA%AC%EC%8A%A4%ED%84%B0" class="prod-seller-link">판매자 다른 상품</a>
+<button class="prod-seller-deal">판매자 특가</button>
+<div class="prod-seller-info">판매자 정보</div>
+<div class="prod-seller-qna">판매자에게 문의하기</div>
+</body></html>"""
+
+
+def seller_page(url='https://www.coupang.com/vp/products/8278400024?itemId=23864855409&vendorItemId=23864855409'):
+    ctx = make_ctx(MULTI_SELLER_HTML, url)
+    ctx.eval(js_from_kt('ADD_BUTTON_JS'))
+    return ctx
+
+
+def open_seller_sheet(ctx, rows, with_cart=True):
+    """판매자 목록(바텀시트)이 열린 상태를 만듭니다. rows = [(이름, 가격, 배지, 상태문구)]"""
+    ctx.eval("__mk('div',{'class':'twc-layer','style':'width:400px;height:600px;top:200px'},'','body');")
+    ctx.eval("__mk('div',{'class':'layer-title'},'판매자 (77)','.twc-layer');")
+    ctx.eval("__mk('ul',{'class':'vendor-list'},'','.twc-layer');")
+    for i, (name, price, badge, state) in enumerate(rows):
+        ctx.eval("__mk('li',{'class':'vendor-row vr%d','style':'top:%dpx;height:70px;width:380px'},'','.vendor-list')"
+                 % (i, 110 + i * 80))
+        ctx.eval("__mk('span',{'class':'vendor-name'},%s,'li.vr%d');" % (json.dumps(name), i))
+        ctx.eval("__mk('span',{'class':'vendor-price'},%s,'li.vr%d');" % (json.dumps(price), i))
+        if badge:
+            ctx.eval("__mk('span',{'class':'vendor-badge'},%s,'li.vr%d');" % (json.dumps(badge), i))
+        if state:
+            ctx.eval("__mk('span',{'class':'vendor-state'},%s,'li.vr%d');" % (json.dumps(state), i))
+        if with_cart:
+            attrs = "{'class':'vendor-cart','disabled':'disabled'}" if state else "{'class':'vendor-cart'}"
+            ctx.eval("__mk('button',%s,'장바구니 담기','li.vr%d');" % (attrs, i))
+
+
+def test_v211_seller_entry_and_first_row_cart():
+    print('[72] v2.11 다중 판매자: 담기 버튼 없이 "판매자 보기(77)" 만 있는 페이지에서 목록을 열어 첫 행 담기 클릭')
+    ctx = seller_page()
+    no_add = run(ctx, cart_click_js())
+    check('상품 페이지에 담기 버튼 없음', no_add.get('clicked') is False, no_add)
+    check('no_add_button 사유', no_add.get('reason') == 'no_add_button', no_add.get('reason'))
+    entry = run(ctx, js_from_kt('SELLER_ENTRY_JS'))
+    check('판매자 보기 찾음', entry.get('found') is True, entry)
+    check('라벨에 판매자 보기', '판매자 보기' in (entry.get('label') or ''), entry.get('label'))
+    click = run(ctx, js_from_kt('SELLER_ENTRY_CLICK_JS'))
+    check('판매자 보기 클릭', click.get('clicked') is True, click)
+    check('진입 버튼 표시 지움', ctx.eval("document.querySelectorAll('[data-cb-seller=\"1\"]').length") == 0, None)
+    open_seller_sheet(ctx, [
+        ('몬스터코리아', '31,480원', '', ''),
+        ('로켓에너지', '31,900원', '로켓배송', ''),
+    ])
+    picked = run(ctx, js_from_kt('SELLER_LIST_JS'))
+    check('목록 열림', picked.get('open') is True, picked)
+    check('모드 cart_button', picked.get('mode') == 'cart_button', picked)
+    check('행 2개', picked.get('rows') == 2, picked)
+    check('첫 행 담기 클릭', picked.get('cart_clicked') is True, picked)
+    check('첫 행 가격 31,480', picked.get('price') == 31480, picked)
+    check('첫 행 판매자', '몬스터코리아' in (picked.get('seller') or ''), picked.get('seller'))
+
+
+def test_v211_seller_rows_without_cart_button():
+    print('[73] v2.11 다중 판매자: 목록에 담기 버튼이 없고 행 링크만 있으면 첫 행을 눌러 판매자 상품으로 이동')
+    ctx = seller_page()
+    run(ctx, js_from_kt('SELLER_ENTRY_JS'))
+    run(ctx, js_from_kt('SELLER_ENTRY_CLICK_JS'))
+    ctx.eval("__mk('div',{'class':'twc-layer','style':'width:400px;height:500px;top:240px'},'','body');")
+    ctx.eval("__mk('ul',{'class':'offer-list'},'','.twc-layer');")
+    for i, (name, price, vid, top) in enumerate(
+            [('에너지마트', '31,480원', 111, 100), ('로켓몰', '31,900원', 222, 180)]):
+        ctx.eval("__mk('li',{'class':'offer-row or%d','style':'top:%dpx;height:60px;width:360px'},'','.offer-list');"
+                 % (i, top))
+        ctx.eval("__mk('a',{'href':'https://www.coupang.com/vp/products/8278400024?itemId=1&vendorItemId=%d'},%s,'li.or%d');"
+                 % (vid, json.dumps(name + ' ' + price), i))
+    picked = run(ctx, js_from_kt('SELLER_LIST_JS'))
+    check('목록 열림', picked.get('open') is True, picked)
+    check('모드 row', picked.get('mode') == 'row', picked)
+    check('행 클릭', picked.get('row_clicked') is True, picked)
+    check('첫 행 가격 31,480', picked.get('price') == 31480, picked)
+    href = ctx.eval("__clicks.length ? String(__clicks[__clicks.length-1].getAttribute('href')||'') : ''")
+    check('첫 행 링크(vendorItemId=111) 클릭', '111' in str(href), href)
+
+
+def test_v211_seller_skips_soldout_rows():
+    print('[74] v2.11 다중 판매자: 품절·판매불가 행은 건너뛰고 다음 행을 담는다')
+    ctx = seller_page()
+    run(ctx, js_from_kt('SELLER_ENTRY_JS'))
+    run(ctx, js_from_kt('SELLER_ENTRY_CLICK_JS'))
+    open_seller_sheet(ctx, [
+        ('품절마트', '29,000원', '', '일시품절'),
+        ('몬스터코리아', '31,480원', '', ''),
+        ('품절로켓', '28,000원', '로켓배송', '판매불가'),
+    ])
+    picked = run(ctx, js_from_kt('SELLER_LIST_JS'))
+    check('담을 수 있는 행만 1개', picked.get('rows') == 1, picked)
+    check('품절 행 건너뛰고 31,480', picked.get('price') == 31480, picked)
+    check('선택된 판매자', '몬스터코리아' in (picked.get('seller') or ''), picked.get('seller'))
+
+
+def test_v211_seller_entry_decoys():
+    print('[75] v2.11 다중 판매자: "판매자 다른 상품·특가·정보·문의"는 진입 버튼으로 오인하지 않음')
+    ctx = make_ctx(DECOY_SELLER_HTML, 'https://m.coupang.com/vp/products/8278400024')
+    ctx.eval(js_from_kt('ADD_BUTTON_JS'))
+    entry = run(ctx, js_from_kt('SELLER_ENTRY_JS'))
+    check('찾지 못함', entry.get('found') is False, entry)
+    check('후보 0', entry.get('total') == 0, entry)
+
+
+def test_v211_seller_flow_source():
+    print('[76] v2.11 다중 판매자: cart_add 연결·결과 표시·재클릭 방지(소스)')
+    kt = open(KT, encoding='utf-8').read()
+    check('sellerCartFlow 정의', 'private fun sellerCartFlow(' in kt, None)
+    check('cart_add 가 호출', 'sellerInfo = sellerCartFlow(pid, deadline)' in kt, None)
+    check('SELLER_ENTRY_JS 정의', 'private val SELLER_ENTRY_JS' in kt, None)
+    check('SELLER_ENTRY_CLICK_JS 정의', 'private val SELLER_ENTRY_CLICK_JS' in kt, None)
+    check('SELLER_LIST_JS 정의', 'private val SELLER_LIST_JS' in kt, None)
+    check('성공 결과에 seller_flow', 'out.put(' + json.dumps('seller_flow') + ', true)' in kt, None)
+    check('실패 진단에 seller_flow', 'click.put(' + json.dumps('seller_flow') + ', sellerInfo)' in kt, None)
+    check('판매자 선택 후 담기 재탐색', 'if (sellerInfo.optBoolean(' + json.dumps('row_clicked') + ')) {' in kt, None)
+    check('목록 담기 클릭은 2차 클릭 생략', '!sellerCartClicked' in kt, None)
+    check('이미 누른 담기 버튼 재클릭 금지', 'data-cb-seller-pick' in kt, None)
+    check('목록 대기 예산 4초', 'SELLER_LIST_BUDGET_MS = 4_000L' in kt, None)
+    check('판매자 상품 준비 대기 8초', 'SELLER_ROW_READY_MS = 8_000L' in kt, None)
+
+
 def main():
     for fn in [
         test_product_price_origin_vs_sale,
@@ -1662,6 +1801,11 @@ def main():
         test_v210_option_foreign_item_link,
         test_v210_price_trailing_unit_price,
         test_v210_updater_source,
+        test_v211_seller_entry_and_first_row_cart,
+        test_v211_seller_rows_without_cart_button,
+        test_v211_seller_skips_soldout_rows,
+        test_v211_seller_entry_decoys,
+        test_v211_seller_flow_source,
     ]:
         try:
             fn()
