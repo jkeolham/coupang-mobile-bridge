@@ -24,7 +24,7 @@
 - **결제 자동화 없음**: 검색 / 상품 상세 / 장바구니 담기까지만. 결제는 폰에서 직접.
 - **AI 개입 없음**: 큐에 쌓인 JSON 작업을 그대로 옮기는 얇은 중계만 있습니다.
 
-**앱 버전: v2.11** (`versionCode` 20) — 앱 화면 상단과 알림 제목, `GET /health` 의 `version` 필드에 같은 값이 나옵니다.
+**앱 버전: v2.12** (`versionCode` 21) — 앱 화면 상단과 알림 제목, `GET /health` 의 `version` 필드에 같은 값이 나옵니다.
 쿠팡 + **네이버 쇼핑(스마트스토어·브랜드스토어)** 을 한 앱·한 큐로 처리합니다.
 
 > 빌드 규칙(2026-12-12 사용자 지시): **사소한 수정이라도 빌드할 때마다 `versionName`·`versionCode` 를 올립니다.**
@@ -296,6 +296,40 @@ python3 may-client/coupang_bridge.py product 9747895127 --site naver --store non
   인증서 SHA-256 `2d32567331866b6d72208178f015add12e05ac7d6a9797517e59cf55ebf13fa2` (v1.3~v2.6과 동일 키 — 덮어쓰기 설치 가능)
 
 ---
+
+## v2.12 — 구매 바 대기·판매자 진입 탐색 보강 (2026-12-15)
+
+v2.11 실기기 테스트(`job_20261215_064256_0160`)가 **1.79초** 만에 `no_add_button`(`debug.total: 0`,
+`entry_candidates: []`)으로 끝났습니다. 원인은 두 가지였습니다.
+
+1. `CART_READY_JS` 가 상품 제목(`.prod-buy-header__title`)만 보고 `ready=1` 로 통과 → 하단 구매 바가 그려지기 전에
+   담기 탐색이 돌았습니다.
+2. 실패 결과의 `final_url` 이 `?vendorItemId=91961118273&sourceType=HOME_PERSONALIZED_ADS&searchId=feed-…&clickEventId=…`
+   였습니다. 이 파라미터는 **홈 개인화 피드 카드를 눌렀을 때만** 붙습니다 — `navigateToProduct` 2단계(화면 내 카드 클릭)가
+   홈 피드 카드를 눌러 요청한 `--vendor-item-id 23864855409` 를 `91961118273` 으로 덮어썼습니다.
+
+### 수정
+
+| 지점 | 변경 |
+|---|---|
+| `CART_READY_JS` | 담기·구매하기·판매자 보기·판매처 보기·보기(77)·품절·재고 없음·알림 신청 같은 **실제 구매 바 액션**이 DOM 에 나타날 때까지 대기. 구매 바 컨테이너(하단·고정)·화면 아래쪽 버튼도 신호로 인정하고, 상단 장바구니 링크는 신호로 보지 않습니다. 6초가 지나도 없으면 제목만으로 통과(마감까지 붙잡지 않음) |
+| `clickAddButton()` (신규) | 담기 후보가 0개면 최대 8초(`BUY_BAR_WAIT_MS`) 안에서 최대 4회(`ADD_RETRY_TRIES`) 재탐색. 구매 바가 그려진 뒤에도 한 번 더(SPA 재렌더 대응). '담기' 글자가 있는데 못 누른 경우는 즉시 중단 |
+| `SELLER_ENTRY_JS` | 구매 바 안의 `보기(77)`·`보기`(‘판매자’ 없이 숫자만), `판매처 보기/변경`, `다른 판매자`, `77명 보기`, `판매자 보기 77` 인정. **구매 바 밖의 '보기' 링크는 무시**. 글자로 못 찾으면 `vendor/seller/offer` 클래스·`offerList` 링크를 마지막 후보로. 실패해도 `bar_ready`·`bar_text`·`entry_candidates`(최대 15개) 반환 |
+| `ADD_BUTTON_JS.diag` | `bar_ready`·`bar_text`·`buttons`(구매 바·화면 아래쪽 버튼 글자 최대 15개, tag/label/cls/href/in_buy_bar/bottom) 추가 — 실패해도 화면 글자로 진단 가능 |
+| `PRODUCT_LINK_JS` · `navigateToProduct` | 옵션 번호를 지정받으면 **카드 클릭을 생략**하고 그 옵션이 붙은 URL 로 직접 이동. 카드 클릭 시에도 다른 옵션 번호 카드는 누르지 않음(`item_key_mismatch`). 결과에 `item_id_requested`·`item_id_landed`·`item_id_mismatch`, `attempts[]` 마다 `item_ids` 기록 |
+| `PRODUCT_JS` | `seller` 가 판매자 영역 버튼 글자(`보기(77)`)를 판매자명으로 집어 오던 표시 오류 수정 |
+
+### 검증 (v2.12)
+
+- 쿠팡 회귀: **82개 시나리오 534검사 통과 / 실패 0** (신규 [77]~[82])
+- 네이버 회귀: 30개 시나리오 **206검사 통과 / 실패 0**, Apps Script 큐 29/29
+- APK: `coupang-bridge-v2.12.apk` (2,277,795B, md5 `efebc2f4e85703c544da2a300f7f43ff`, sha256 `f3c4686943e5a422cb9ef539640ea0894e8f783d9da8fbdab8aa173220cd0f7b`),
+  `apksigner verify` → `Verifies`(v2·v3), 인증서 SHA-256 `2d32567331866b6d72208178f015add12e05ac7d6a9797517e59cf55ebf13fa2`(v1.3~와 동일 → 덮어쓰기 설치 가능),
+  `aapt dump badging` → `versionCode='21' versionName='2.12'`, dex 에 `item_id_mismatch`·`item_id_landed`·`entry_candidates`·`bar_ready`·`BUY_BAR_WAIT_MS`·`clickAddButton` 포함,
+  `script.google.com`·`coupang_8`·`AKfycb`·`BRIDGE_TOKEN` **0건**(토큰 없는 공개 배포본)
+
+> 남은 것: 폰에 v2.12를 덮어 설치한 뒤 `업데이트 확인` 이 `최신 버전입니다 (v2.12)` 를 보여 주는지,
+> `cart-add 8278400024 --item-id 23864855409` 가 `seller_flow: true` + `confirmed: true` 로 담기는지 확인이 필요합니다.
 
 ## v2.11 — 다중 판매자 상품('판매자 보기') 장바구니 담기 (2026-12-15)
 
@@ -851,6 +885,7 @@ python3 android-app/js-tests/run_naver_tests.py
 
 | 버전 | 날짜 | 내용 |
 |---|---|---|
+| v2.12 | 2026-12-15 | **구매 바 대기·판매자 진입 탐색 보강**: `CART_READY_JS` 가 상품 제목만 보고 통과하던 것을 고쳐 담기·구매하기·판매자 보기(77)·품절 같은 실제 구매 바 액션이 DOM 에 나타날 때까지 기다리고, `clickAddButton()` 이 후보 0개일 때 8초 안에서 최대 4회 재탐색합니다. `SELLER_ENTRY_JS` 는 구매 바의 `보기(77)`·`판매처 보기`·`다른 판매자`·`77명 보기` 까지 인정하고(구매 바 밖 '보기'는 무시), 실패해도 `entry_candidates`(최대 15개)·`bar_ready`·`bar_text` 를 남깁니다. 옵션 번호를 지정받으면 홈 피드 카드 클릭을 생략해 `vendorItemId` 가 덮어써지지 않게 하고 `item_id_requested`·`item_id_landed`·`item_id_mismatch` 로 대조 결과를 남깁니다. `product` 의 `seller: 보기(77)` 표시 오류 수정. 쿠팡 534검사, 네이버 206검사 |
 | v2.11 | 2026-12-15 | **다중 판매자 상품 담기**: 상품 페이지에 담기 버튼 없이 `판매자 보기(77)` 진입 버튼만 있는 상품(몬스터에너지 제로 슈거 355ml 24개)에서 `SELLER_ENTRY_JS` 로 진입 버튼을 찾아 누르고, `SELLER_LIST_JS` 로 판매자 목록(바텀시트·레이어·`offerList` 페이지)에서 품절을 뺀 **첫 행**의 `담기`를 누릅니다. 담기 버튼이 없는 목록은 첫 행을 눌러 판매자 상품 화면으로 넘어간 뒤 담기 버튼을 다시 찾습니다(`SELLER_ROW_READY_MS` 8초). 목록 담기를 누른 경우 2차 시트 클릭을 생략하고 `data-cb-seller-pick` 으로 재클릭을 막아 수량 2개가 되는 것을 방지합니다. 결과에 `seller_flow`·`seller_pick`·`seller_price` 등 판매자 정보를 남깁니다. 쿠팡 489검사, 네이버 206검사 |
 | v2.10 | 2026-12-13 | **옵션 오선택·단가 오파싱 수정 + 인앱 업데이트**: `OPTION_SELECT_JS` 에 `product_id` 가드를 넣어 후보를 감싼 링크의 상품번호가 요청 상품과 다르면(`foreign`) 제외하고, 추천·연관·캐러셀 영역을 빼고 옵션 영역 후보를 우선하며, `옵션 영역 클릭 → 옵션 선택 열기 → 전역 클릭` 순으로 바꿨습니다. 수량 토큰은 `24개`/`24캔` 처럼 단위까지 유지합니다. `PRODUCT_JS` 는 금액 뒤 단위가격(`237원 (100ml당)`)을 판매가로 집지 않습니다. **GitHub Releases 인앱 업데이트**: `AppUpdater` 가 `releases/latest` 의 `tag_name` 을 `BuildConfig.VERSION_NAME` 과 비교해 더 새 버전이면 `*.apk` 를 내려받아 `FileProvider` URI 로 설치 화면을 엽니다(`업데이트 확인` 버튼, `REQUEST_INSTALL_PACKAGES`, `res/xml/file_paths.xml`). 배포 URL·스크립트 토큰은 저장소에서 빼고 `local-script.properties`(git 제외)로 주입합니다. 쿠팡 455검사, 네이버 206검사 |
 | v2.9 | 2026-12-13 | **옵션(itemId) 보존·선택**: 검색 카드 링크의 `?itemId=`/`vendorItemId=`(또는 `data-item-*`)를 읽어 결과에 `item_id`·`vendor_item_id` 로 남기고 `url` 에도 붙입니다(`itemIdOf`). `product`·`cart_add` 가 `item_id`·`vendor_item_id`·`option`(옵션 이름)을 받아 `OPTION_SELECT_JS` 로 ①이미 선택 ②`<select>` ③목록 항목 클릭 ④옵션 선택 열기 순으로 옵션을 맞추고 `selected_option`·`option_selected`·`option_price`·`option_reason` 을 돌려줍니다. 옵션을 고르지 못하면 **담기를 중단**(기본 옵션 오담기 방지). `PRODUCT_JS` 는 단위가격(`100ml당 179원`)을 판매가로 집지 않습니다. `may-client` 에 `--item-id`/`--vendor-item-id`/`--option`. 쿠팡 415검사, 네이버 206검사 |

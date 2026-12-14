@@ -90,6 +90,15 @@ class CoupangWebEngine(private val webView: WebView) {
         const val SELLER_ROW_READY_MS = 8_000L
 
         /**
+         * v2.12: 담기 버튼을 못 찾았을 때 구매 바가 그려지기를 기다리는 시간
+         *   (상품 제목만 먼저 그려지고 하단 구매 바가 늦게 오는 CSR 화면 대응)
+         */
+        const val BUY_BAR_WAIT_MS = 8_000L
+
+        /** v2.12: 담기 탐색을 다시 해 보는 최대 횟수(첫 시도 제외) */
+        const val ADD_RETRY_TRIES = 4
+
+        /**
          * v2.3: 상세 착지를 확인하지 못했을 때 URL 로 한 번 더 여는 최소 잔여 시간.
          * 이보다 시간이 적으면(다음 로드에 25초까지 걸릴 수 있음) 재로드를 걸지 않고 지금까지의
          * 판정대로 돌려줍니다. 재로드가 겹쳐 JobRunner 의 80초 예산을 넘기던 문제를 막습니다.
@@ -393,12 +402,12 @@ class CoupangWebEngine(private val webView: WebView) {
             try {
                 val pid = if (!productId.isNullOrBlank()) productId.trim() else extractProductId(target)
                 resetPageError()
-                var ready = navigateToProduct(target, pid, PRODUCT_READY_JS, deadline)
+                var ready = navigateToProduct(target, pid, PRODUCT_READY_JS, deadline, optionKey)
                 // v2.4: chrome-error://(백그라운드 네트워크 차단 등)로 멈췄다면 1회만 재시도하고,
                 //   여유가 없거나 재시도도 실패하면 즉시 network_error 로 돌려줘 큐를 막지 않습니다.
                 var netRetried = false
                 if (onErrorPage()) {
-                    val retried = retryOnNetworkError { navigateToProduct(target, pid, PRODUCT_READY_JS, deadline) }
+                    val retried = retryOnNetworkError { navigateToProduct(target, pid, PRODUCT_READY_JS, deadline, optionKey) }
                     ready = retried.first
                     netRetried = retried.second
                     if (onErrorPage()) return@withLock networkError("product", started, netRetried, pid)
@@ -428,7 +437,11 @@ class CoupangWebEngine(private val webView: WebView) {
                     )
                 // v2.8: 홈 화면을 상품으로 착각해 엉뚱한 값을 돌려주지 않도록 요청 상품번호를 채워 둡니다.
                 if (pid.isNotEmpty() && out.optString("product_id").isBlank()) out.put("product_id", pid)
-                if (optionKey.isNotEmpty()) out.put("item_id", optionKey)
+                if (optionKey.isNotEmpty()) {
+                    out.put("item_id", optionKey)
+                    // v2.12: 착지한 옵션 번호(요청과 다를 수 있어 함께 남깁니다)
+                    out.put("item_id_landed", itemIdsIn(landingUrl()).joinToString(","))
+                }
                 attachOption(out, optionInfo)
                 out.put("final_url", landingUrl())
                 if (attempts.isNotEmpty()) out.put("attempts", attemptsJson())
@@ -465,11 +478,11 @@ class CoupangWebEngine(private val webView: WebView) {
             val startSeq = pageSeq
             try {
                 resetPageError()
-                var ready = navigateToProduct(target, pid, CART_READY_JS, deadline)
+                var ready = navigateToProduct(target, pid, CART_READY_JS, deadline, optionKey)
                 // v2.4: chrome-error:// 로 멈췄다면 1회만 재시도하고, 여유가 없으면 바로 실패합니다.
                 var netRetried = false
                 if (onErrorPage()) {
-                    val retried = retryOnNetworkError { navigateToProduct(target, pid, CART_READY_JS, deadline) }
+                    val retried = retryOnNetworkError { navigateToProduct(target, pid, CART_READY_JS, deadline, optionKey) }
                     ready = retried.first
                     netRetried = retried.second
                     if (onErrorPage()) return@withLock networkError("cart_add", started, netRetried, pid)
@@ -487,6 +500,19 @@ class CoupangWebEngine(private val webView: WebView) {
                 }
                 if (pid.isNotEmpty() && !isOnProductPage(pid, startSeq)) {
                     return@withLock notProductError("cart_add", started, pid)
+                }
+
+                // v2.12: 요청한 옵션 번호(itemId/vendorItemId)와 착지 주소가 어긋났는지 기록합니다.
+                //   (실기기 job_20261215_064256_0160 은 홈 피드 카드를 눌러 다른 판매자(91961118273)로 열렸습니다)
+                val requestedItem = optionKey
+                if (requestedItem.isNotEmpty()) {
+                    val landedIds = itemIdsIn(landingUrl())
+                    if (itemKeyDiffers(landingUrl(), requestedItem)) {
+                        BridgeState.log(
+                            "요청 옵션과 착지 주소가 다릅니다 → 요청 " + requestedItem +
+                                " · 착지 " + landedIds.joinToString(",")
+                        )
+                    }
                 }
 
                 // v2.9: 옵션을 먼저 맞춥니다. 옵션명을 받았는데 그 옵션을 고르지 못했다면
@@ -523,7 +549,8 @@ class CoupangWebEngine(private val webView: WebView) {
                     if (pre.has("cart_count") && !pre.isNull("cart_count")) pre.optInt("cart_count") else -1
 
                 // 2) 상품 페이지의 장바구니 버튼 클릭
-                var click = evalJson(ADD_BUTTON_JS + "\n" + CART_CLICK_JS)
+                // v2.12: 구매 바가 늦게 그려지는 SPA 화면을 위해, 후보가 0개이면 짧게 다시 찾습니다(_clickAddButton).
+                var click = clickAddButton(deadline)
                     ?: return@withLock error(
                         "cart_add", if (ready) "cart_button_not_found" else "load_timeout", started,
                         "장바구니 버튼을 찾지 못했습니다(로그인 필요 또는 품절일 수 있습니다)."
@@ -557,7 +584,7 @@ class CoupangWebEngine(private val webView: WebView) {
                                 val again = applyOption(option, optionKey, pid, deadline, CART_READY_JS)
                                 if (again.optBoolean("selected")) optionInfo = again
                             }
-                            click = evalJson(ADD_BUTTON_JS + "\n" + CART_CLICK_JS) ?: JSONObject()
+                            click = clickAddButton(minOf(deadline, rowDeadline + 2_000L)) ?: JSONObject()
                         }
                     }
                 }
@@ -565,6 +592,11 @@ class CoupangWebEngine(private val webView: WebView) {
                     click.put("type", "cart_add")
                     click.put("product_id", pid)
                     click.put("needs_option", false)
+                    if (optionKey.isNotEmpty()) {
+                        click.put("item_id_requested", optionKey)
+                        click.put("item_id_landed", itemIdsIn(landingUrl()).joinToString(","))
+                        click.put("item_id_mismatch", itemKeyDiffers(landingUrl(), optionKey))
+                    }
                     click.put("cart_count_before", if (beforeCount >= 0) beforeCount else JSONObject.NULL)
                     click.put("final_url", landingUrl())
                     if (attempts.isNotEmpty()) click.put("attempts", attemptsJson())
@@ -635,6 +667,12 @@ class CoupangWebEngine(private val webView: WebView) {
                 if (optionKey.isNotEmpty()) out.put("item_id", optionKey)
                 attachOption(out, optionInfo)
                 out.put("quantity_applied", qty == 1)
+                // v2.12: 요청한 옵션 번호와 실제 착지 주소의 옵션 번호를 함께 남깁니다.
+                if (optionKey.isNotEmpty()) {
+                    out.put("item_id_requested", optionKey)
+                    out.put("item_id_landed", itemIdsIn(landingUrl()).joinToString(","))
+                    out.put("item_id_mismatch", itemKeyDiffers(landingUrl(), optionKey))
+                }
                 // v2.11: 다중 판매자 흐름으로 담았는지(어느 판매자를 골랐는지) 함께 남깁니다.
                 if (sellerInfo.length() > 0) {
                     out.put("seller_flow", true)
@@ -730,6 +768,36 @@ class CoupangWebEngine(private val webView: WebView) {
     }
 
     /**
+     * v2.12: 담기 버튼 탐색·클릭. 구매 바가 아직 그려지지 않아 후보가 0개이면
+     *   `BUY_BAR_WAIT_MS` 안에서 다시 찾습니다(구매 바가 그려진 뒤에도 한 번은 더).
+     *   실기기 job_20261215_064256_0160 처럼 1.8초 만에 포기해 `debug.total: 0` 으로 끝나는 일을 막습니다.
+     */
+    private fun clickAddButton(deadline: Long, waitBarMs: Long = BUY_BAR_WAIT_MS): JSONObject? {
+        var last = evalJson(ADD_BUTTON_JS + "\n" + CART_CLICK_JS) ?: return null
+        if (last.optBoolean("clicked")) return last
+        val end = minOf(deadline, SystemClock.elapsedRealtime() + waitBarMs)
+        var tries = 0
+        while (tries < ADD_RETRY_TRIES && SystemClock.elapsedRealtime() < end && !onErrorPage()) {
+            val dbg = last.optJSONObject("debug")
+            val exact = dbg?.optInt("exact_text") ?: 0
+            val barReady = dbg?.optBoolean("bar_ready") ?: false
+            // 담기 글자가 화면에 있는데 누르지 못한 경우는 기다려도 같습니다.
+            if (exact > 0) break
+            // 구매 바가 그려진 뒤에 이미 한 번 더 찾아봤다면 그만 기다립니다(진짜 다중 판매자 상품 등).
+            if (barReady && tries >= 1) break
+            tries++
+            sleepQuietly(if (tries == 1) 650L else 800L)
+            val again = evalJson(ADD_BUTTON_JS + "\n" + CART_CLICK_JS) ?: continue
+            last = again
+            if (again.optBoolean("clicked")) return again
+        }
+        if (!last.optBoolean("clicked")) {
+            BridgeState.log("담기 버튼 탐색 실패 · 구매 바 " + (last.optJSONObject("debug")?.optBoolean("bar_ready")?.let { if (it) "그려짐" else "없음" } ?: "?") + " · 재시도 " + tries + "회")
+        }
+        return last
+    }
+
+    /**
      * v2.11: 다중 판매자 상품(예: '몬스터에너지 제로 슈거 355ml 24개 · 판매자 보기(77)')에서 담기.
      *   상품 페이지에 담기 버튼이 없고 '판매자 보기' 진입 버튼만 있을 때:
      *   ① 진입 버튼을 눌러 판매자 목록(바텀시트·레이어·페이지)이 뜨기를 기다리고
@@ -744,9 +812,20 @@ class CoupangWebEngine(private val webView: WebView) {
         val entry = evalJson(SELLER_ENTRY_JS) ?: return info
         info.put("entry_found", entry.optBoolean("found"))
         info.put("entry_label", entry.optString("label"))
-        info.put("entry_candidates", entry.optJSONArray("candidates") ?: JSONArray())
+        // v2.12: 진입 버튼을 못 찾았어도 구매 바에 있던 글자 샘플을 남깁니다(다음 진단이 바로 되게).
+        info.put(
+            "entry_candidates",
+            entry.optJSONArray("entry_candidates") ?: entry.optJSONArray("candidates") ?: JSONArray()
+        )
+        info.put("bar_ready", entry.optBoolean("bar_ready"))
+        if (entry.optString("bar_text").isNotEmpty()) info.put("bar_text", entry.optString("bar_text"))
         if (!entry.optBoolean("found")) {
-            BridgeState.log("담기 버튼도 '판매자 보기' 진입 버튼도 없습니다 → " + pid)
+            val seen = entry.optJSONArray("entry_candidates")
+            BridgeState.log(
+                "담기 버튼도 '판매자 보기' 진입 버튼도 없습니다 → " + pid +
+                    " · 구매 바 " + (if (entry.optBoolean("bar_ready")) "그려짐" else "없음") +
+                    " · 화면 버튼 " + (seen?.length() ?: 0) + "개"
+            )
             return info
         }
         info.put("used", true)
@@ -1468,7 +1547,8 @@ class CoupangWebEngine(private val webView: WebView) {
         targetUrl: String,
         productId: String,
         readyJs: String,
-        deadline: Long
+        deadline: Long,
+        itemKey: String = ""
     ): Boolean {
         // v2.8: 이번 작업의 이동 시도 기록을 새로 시작합니다.
         attempts.clear()
@@ -1489,10 +1569,18 @@ class CoupangWebEngine(private val webView: WebView) {
         }
 
         // 2) 지금 화면(검색 결과 등)에 이 상품의 "카드형 상세 링크"가 있으면 그것만 클릭합니다.
-        if (onCoupang && productId.isNotEmpty()) {
+        //   v2.12: 옵션 번호(itemId/vendorItemId)를 지정받았다면 카드 클릭을 건너뜁니다.
+        //     홈 피드 카드는 자기 vendorItemId 를 달고 있어(예: HOME_PERSONALIZED_ADS 카드 → vendorItemId=91961118273)
+        //     클릭 한 번에 요청한 옵션이 다른 판매자 것으로 덮어쓰입니다(실기기 job_20261215_064256_0160).
+        if (itemKey.isNotEmpty() && onCoupang) {
+            BridgeState.log("옵션 번호 지정 → 화면 내 카드 클릭 생략(직접 이동): " + itemKey)
+        } else if (onCoupang && productId.isNotEmpty()) {
             val seq = pageSeq
             val beforeHref = state!!.optString("href")
-            val click = evalJson(PRODUCT_LINK_JS.replace("__PID__", productId))
+            val linkJs = PRODUCT_LINK_JS
+                .replace("__PID__", productId)
+                .replace("__ITEM_KEY__", if (itemKey.isEmpty()) "__NO_KEY__" else itemKey)
+            val click = evalJson(linkJs)
             if (click != null && click.optBoolean("clicked")) {
                 BridgeState.log("화면 내 상품 링크 클릭 → " + productId)
                 if (waitForMove(seq, beforeHref, minOf(20_000L, remaining(deadline)))) {
@@ -1575,7 +1663,13 @@ class CoupangWebEngine(private val webView: WebView) {
         val clickDeadline = minOf(deadline, SystemClock.elapsedRealtime() + 6_000L)
         var click: JSONObject? = null
         while (SystemClock.elapsedRealtime() < clickDeadline) {
-            click = evalJson(PRODUCT_LINK_JS.replace("__PID__", productId))
+            // v2.12: 이 경로는 직접 이동이 막혔을 때의 구조 경로라, 카드 링크의 옵션 번호로는 제한하지 않습니다.
+            //   대신 착지한 옵션 번호를 attempts 에 남깁니다(noteAttempt).
+            click = evalJson(
+                PRODUCT_LINK_JS
+                    .replace("__PID__", productId)
+                    .replace("__ITEM_KEY__", "__NO_KEY__")
+            )
             if (click != null && click.optBoolean("clicked")) break
             sleepQuietly(600)
         }
@@ -1647,6 +1741,8 @@ class CoupangWebEngine(private val webView: WebView) {
             a.put("url", url)
             a.put("referer", referer ?: JSONObject.NULL)
             a.put("landed", landed)
+            // v2.12: 착지 주소의 itemId/vendorItemId (요청 옵션과 비교용)
+            a.put("item_ids", itemIdsIn(landed).joinToString(","))
             a.put("bounced", bounced)
             a.put("on_product", onProduct)
             if (attempts.size < 8) attempts.add(a)
@@ -1719,6 +1815,27 @@ class CoupangWebEngine(private val webView: WebView) {
         if (key.isEmpty()) return base
         if (Regex("[?&](?:itemId|vendorItemId|item_id|vendor_item_id)=").containsMatchIn(base)) return base
         return base + (if (base.contains("?")) "&" else "?") + "itemId=" + key + "&vendorItemId=" + key
+    }
+
+    /**
+     * v2.12: 주소에 붙은 itemId / vendorItemId 값들.
+     *   요청한 옵션 번호가 그대로 쓰였는지 비교하는 데 씁니다.
+     */
+    private fun itemIdsIn(url: String?): List<String> {
+        val u = url ?: return emptyList()
+        return Regex("[?&](?:vendorItemId|itemId)=([0-9]+)", RegexOption.IGNORE_CASE)
+            .findAll(u).map { it.groupValues[1] }.toList()
+    }
+
+    /**
+     * v2.12: 요청한 옵션 번호와 착지 주소가 어긋났는지.
+     *   주소에 옵션 번호가 없으면(쿠팡이 기본 옵션으로 정리한 경우) 어긋남으로 보지 않습니다.
+     */
+    private fun itemKeyDiffers(url: String?, key: String): Boolean {
+        if (key.isEmpty()) return false
+        val ids = itemIdsIn(url)
+        if (ids.isEmpty()) return false
+        return ids.none { it == key }
     }
 
     /** 옵션 번호(itemId / vendorItemId) 중 쓸 수 있는 하나를 고릅니다. */
@@ -2503,6 +2620,76 @@ class CoupangWebEngine(private val webView: WebView) {
               }
               return n;
             };
+            // v2.12: 화면에 보이는(스크롤 아래로 잘리지 않은) 아래쪽 절반 영역인지
+            H.viewBottom = function (el) {
+              var r = H.rect(el);
+              var h = H.vpH();
+              if (!r || h <= 0) return false;
+              if (r.width < 8 || r.height < 8) return false;
+              if (typeof r.top === 'number' && r.top > h - 4) return false;
+              var bottom = (typeof r.bottom === 'number') ? r.bottom : (r.top + r.height);
+              return bottom >= h * 0.5;
+            };
+            // v2.12: 진단용 주요 버튼/구매 바 글자 샘플 (최대 limit 개).
+            //   담기 탐색이 실패해도 화면에 있던 글자를 그대로 남겨 다음 진단이 바로 되게 합니다.
+            H.sampleButtons = function (limit) {
+              var list = [];
+              var indexOf = {};
+              var max = limit || 15;
+              var all = document.querySelectorAll('button, a, [role="button"], div, span');
+              for (var i = 0; i < all.length && i < 8000 && list.length < max; i++) {
+                var el = all[i];
+                var tag = String(el.tagName || '').toUpperCase();
+                if (tag === 'DIV' || tag === 'SPAN') { if (H.kids(el).length > 2) continue; }
+                if (!H.visible(el)) continue;
+                var t = H.norm(el.innerText || el.textContent);
+                if (!t || t.length > 24) continue;
+                var buy = H.inBuyArea(el);
+                var bottom = H.viewBottom(el);
+                // 구매 바·화면 아래쪽·버튼/링크 위주로 모읍니다(상품 설명 글자는 빼고).
+                if (tag !== 'BUTTON' && tag !== 'A' && !buy && !bottom) continue;
+                if (indexOf.hasOwnProperty(t)) {
+                  // 같은 글자면 더 안쪽(실제 버튼) 요소를 남깁니다.
+                  var at = indexOf[t];
+                  if (H.depth(el) > H.depth(list[at].el)) list[at] = { el: el, tag: tag, label: t, buy: buy, bottom: bottom };
+                  continue;
+                }
+                indexOf[t] = list.length;
+                list.push({ el: el, tag: tag, label: t, buy: buy, bottom: bottom });
+              }
+              var out = [];
+              for (var k = 0; k < list.length; k++) {
+                var it = list[k];
+                out.push({ tag: it.tag, label: it.label, cls: H.classOf(it.el).slice(0, 60),
+                  href: H.hrefOf(it.el).slice(0, 80), in_buy_bar: it.buy, bottom: it.bottom });
+              }
+              return out;
+            };
+            // v2.12: 구매 바가 실제로 그려졌는지 + 그 안의 글자/버튼
+            H.barInfo = function () {
+              var res = { ready: false, text: '', buttons: [] };
+              var BAR = '[class*="buy"], [class*="Buy"], [class*="purchase"], [class*="Purchase"], ' +
+                '[class*="btn-area"], [class*="btnArea"], [class*="actionbar"], [class*="action-bar"], ' +
+                '[class*="bottom-bar"], [class*="bottomBar"], [class*="fixed-bar"], [class*="fixedBar"], ' +
+                '[class*="prod-btn"], [class*="prodBtn"], [class*="cartBtn"], [class*="cart-btn"]';
+              try {
+                var bars = document.querySelectorAll(BAR);
+                for (var i = 0; i < bars.length && i < 40; i++) {
+                  var t = H.norm(bars[i].innerText || bars[i].textContent);
+                  if (t.length < 2) continue;
+                  if (!(H.inBottomFixed(bars[i]) || H.viewBottom(bars[i]))) continue;
+                  res.ready = true;
+                  if (!res.text) res.text = t.slice(0, 120);
+                }
+              } catch (e) {}
+              try { res.buttons = H.sampleButtons(15); } catch (e) {}
+              if (!res.ready) {
+                for (var b = 0; b < res.buttons.length; b++) {
+                  if (res.buttons[b].in_buy_bar || res.buttons[b].bottom) { res.ready = true; break; }
+                }
+              }
+              return res;
+            };
             // 담기 버튼 찾기: 전용 셀렉터 -> 화면의 모든 버튼/링크(개수 제한 없음) -> div/span 담기 버튼
             // 후보를 모아 점수 순으로 고릅니다. 실패 시 진단을 남기기 위해 상위 후보도 함께 돌려줍니다.
             H.scan = function () {
@@ -2548,7 +2735,8 @@ class CoupangWebEngine(private val webView: WebView) {
             };
             // 담기 실패 때 남길 진단: 화면에 정확한 담기 라벨을 가진 요소가 몇 개인지, 왜 후보가 안 됐는지
             H.diag = function () {
-              var out = { exact_text: 0, samples: [], candidates: [], total: 0 };
+              var out = { exact_text: 0, samples: [], candidates: [], total: 0,
+                bar_ready: false, bar_text: '', buttons: [] };
               try {
                 var all = document.querySelectorAll('*');
                 for (var i = 0; i < all.length && i < 12000; i++) {
@@ -2566,6 +2754,15 @@ class CoupangWebEngine(private val webView: WebView) {
                 var r = H.scan();
                 out.candidates = r.candidates;
                 out.total = r.total;
+              } catch (e) {}
+              // v2.12: 구매 바 상태와 화면 버튼 글자(최대 15개)를 남깁니다.
+              try {
+                var bar = H.barInfo();
+                if (bar) {
+                  out.bar_ready = !!bar.ready;
+                  out.bar_text = bar.text || '';
+                  out.buttons = bar.buttons || [];
+                }
               } catch (e) {}
               return out;
             };
@@ -2929,6 +3126,10 @@ class CoupangWebEngine(private val webView: WebView) {
               t = t.replace(/\s*(는|은|이|가)?\s*다를\s*수\s*있.*$/, '').trim();
               if (!t || t.length < 2 || t.length > 30) return '';
               if (/다를\s*수|있습니다|안내|문의|정보|확인해|쿠팡\s*판매|판매\s*중지/.test(t)) return '';
+              // v2.12: 판매자 영역의 버튼 글자('판매자 보기(77)' → '보기(77)', '보기', '77명')는 판매자 이름이 아닙니다.
+              //   v2.11 까지는 이것을 seller 로 돌려줬습니다(`seller: "보기(77)"`).
+              if (/^(보기|선택|변경|바꾸기)\s*[\(\[]?\s*[0-9]{0,4}\s*[명개곳]?\s*[\)\]]?$/.test(t)) return '';
+              if (/^[0-9]{1,4}\s*(명|개|곳)?$/.test(t)) return '';
               return t;
             }
             var seller = '';
@@ -2993,19 +3194,85 @@ class CoupangWebEngine(private val webView: WebView) {
         })()
     """.trimIndent()
 
+    /**
+     * v2.12: 구매 바 대기 보강.
+     *   v2.11 실기기(job_20261215_064256_0160)는 `1793ms` 만에 `no_add_button`(debug.total 0,
+     *   entry_candidates []) 으로 끝났습니다. 상품 제목(`.prod-buy-header__title`)만 보고 ready 로
+     *   통과해, 하단 구매 바(`판매자 보기(77)`·`장바구니 담기`)가 CSR 로 그려지기 전에 담기 탐색이 돈 것입니다.
+     *   이제는 **실제 구매 바 액션**(담기·구매하기·판매자 보기·품절)이 DOM 에 나타나야 통과합니다.
+     *   · 1) 알려진 담기 버튼/클래스  2) 구매 바 액션 글자  3) 구매 바 컨테이너(하단·고정)  4) 화면 아래쪽 버튼
+     *   · 6초가 지나도 신호가 없으면 제목만 있어도 통과시킵니다(마감까지 붙잡지 않고, 이후 단계가 진단을 남김).
+     */
     private val CART_READY_JS = """
         (function () {
           try {
             if (document.readyState === 'loading') return 0;
-            if (document.querySelector('button.prod-cart-btn')) return 1;
-            if (document.querySelector('.prod-cart-btn')) return 1;
-            if (document.querySelector('[class*="cartBtn"], [class*="CartButton"]')) return 1;
             var body = document.body ? document.body.textContent : '';
             if (body.indexOf('사용권한이 없습니다') >= 0) return 1;
             if (body.indexOf('Access Denied') >= 0) return 1;
             if (location.href.indexOf('login.coupang.com') >= 0) return 1;
-            if (document.querySelector('.prod-buy-header__title')) return 1;
-            if (body.indexOf('장바구니 담기') >= 0 || body.indexOf('장바구니에 담기') >= 0) return 1;
+
+            function norm(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); }
+            function vh() {
+              return window.innerHeight || (document.documentElement && document.documentElement.clientHeight) || 0;
+            }
+            function rect(el) { try { return el.getBoundingClientRect(); } catch (e) { return null; } }
+            // 화면에 보이는(스크롤 아래로 잘리지 않은) 아래쪽 절반 영역인지
+            function inBottom(r) {
+              var h = vh();
+              if (!r || h <= 0) return false;
+              if (r.width < 8 || r.height < 8) return false;
+              if (typeof r.top === 'number' && r.top > h - 4) return false;
+              var bottom = (typeof r.bottom === 'number') ? r.bottom : (r.top + r.height);
+              return bottom >= h * 0.5;
+            }
+            function fixedAncestor(el) {
+              var p = el;
+              for (var i = 0; i < 6 && p; i++) {
+                try {
+                  var st = window.getComputedStyle(p);
+                  if (st && (st.position === 'fixed' || st.position === 'sticky')) return true;
+                } catch (e) {}
+                p = p.parentElement;
+              }
+              return false;
+            }
+
+            // 1) 알려진 담기 버튼/클래스
+            if (document.querySelector('button.prod-cart-btn, .prod-cart-btn')) return 1;
+            if (document.querySelector('[class*="cartBtn"], [class*="CartButton"], [class*="cart-btn"], [class*="addCart"]')) return 1;
+
+            // 2) 구매 바 액션 글자 — 담기·구매·판매자 보기(77)·품절
+            var ACT = /장바구니\s*담기|장바구니에\s*담기|장바구니\s*(추가|넣기)|바로\s*구매|구매하기|판매자\s*보기|판매처\s*보기|다른\s*판매자|판매자\s*(선택|목록|변경|바꾸기)|품절|재고\s*없음|판매\s*(불가|종료|중지)|알림\s*신청|보기\s*[\(\[]\s*[0-9]{1,4}/;
+            if (body && ACT.test(body)) return 1;
+
+            // 3) 구매 바 컨테이너(하단·고정)가 글자와 함께 그려졌는지
+            var BAR = '[class*="buy"], [class*="Buy"], [class*="purchase"], [class*="Purchase"], ' +
+              '[class*="btn-area"], [class*="btnArea"], [class*="actionbar"], [class*="action-bar"], ' +
+              '[class*="bottom-bar"], [class*="bottomBar"], [class*="fixed-bar"], [class*="fixedBar"], ' +
+              '[class*="prod-btn"], [class*="prodBtn"], [class*="order-btn"], [class*="orderBtn"]';
+            var bars = document.querySelectorAll(BAR);
+            for (var i = 0; i < bars.length && i < 40; i++) {
+              var t = norm(bars[i].innerText || bars[i].textContent);
+              if (t.length < 2 || t.length > 40) continue;
+              if (inBottom(rect(bars[i])) || fixedAncestor(bars[i])) return 1;
+            }
+
+            // 4) 화면 아래쪽에 놓인 짧은 버튼 (클래스 이름을 몰라도 구매 바가 그려졌음을 인정)
+            var btns = document.querySelectorAll('button, [role="button"], a[class]');
+            for (var k = 0; k < btns.length && k < 600; k++) {
+              var bt = norm(btns[k].innerText || btns[k].textContent);
+              if (bt.length < 2 || bt.length > 24) continue;
+              if (inBottom(rect(btns[k])) || fixedAncestor(btns[k])) return 1;
+            }
+
+            // 5) 안전장치: 6초가 지나도 구매 바 신호가 없으면 제목만으로 통과
+            var now = Date.now();
+            if (window.__cbCartReadyHref !== location.href || !window.__cbCartReadyAt) {
+              window.__cbCartReadyHref = location.href;
+              window.__cbCartReadyAt = now;
+            }
+            if (now - window.__cbCartReadyAt >= 6000 && document.querySelector('.prod-buy-header__title')) return 1;
             return 0;
           } catch (e) { return 0; }
         })()
@@ -3082,6 +3349,13 @@ class CoupangWebEngine(private val webView: WebView) {
      *     (괄호·'명' 안의 숫자는 걷어내고 비교합니다)
      *   - 제외: '판매자 다른 상품'(다른 상품 목록), '판매자 특가'(기획전), '판매자 정보/문의/평점'
      *   - 고른 요소는 data-cb-seller="1" 로 표시해 두고 [_SELLER_ENTRY_CLICK_JS] 가 누릅니다.
+     *
+     * v2.12 보강:
+     *   · 구매 바의 글자가 `보기(77)` 처럼 '판매자'를 빼고 숫자만 붙은 형태도 잡습니다
+     *     (구매 바 안에 있을 때만 — 페이지의 다른 '보기' 링크를 오인하지 않도록).
+     *   · `판매처 보기/변경`, `다른 판매자`, `77명 보기`, `판매자 보기 77` 까지 인정합니다.
+     *   · 글자로 못 찾으면 구매 바 안의 seller/vendor/offer 클래스·offerList 링크를 마지막 후보로 씁니다.
+     *   · 찾지 못해도 **구매 바에 있던 글자 샘플 15개(entry_candidates)** 와 bar_ready/bar_text 를 돌려줍니다.
      */
     private val SELLER_ENTRY_JS = """
         (function () {
@@ -3089,19 +3363,28 @@ class CoupangWebEngine(private val webView: WebView) {
             var H = window.__cbCart;
             if (!H) return JSON.stringify({ ok: false, found: false, error: 'cart_helper_missing' });
 
-            function entryBase(t) {
+            function entryBase(t, el) {
               var s = String(t == null ? '' : t).replace(/\s+/g, ' ').trim();
-              if (!s || s.length > 30) return '';
-              if (/상품|특가|정보|문의|평점|리뷰|에게|스토어|샵|브랜드|배송|쿠폰/.test(s)) return '';
+              if (!s || s.length > 34) return '';
+              if (/상품|특가|정보|문의|평점|리뷰|후기|에게|스토어|샵|브랜드|배송|쿠폰|반춘|교환/.test(s)) return '';
               // "판매자 보기(77)" / "판매자 보기 (77명)" / "판매자 77" → 숫자·괄호를 걷어냅니다.
               var base = s.replace(/[\(\[\{]\s*[0-9]{1,4}\s*[명]?\s*[\)\]\}]/g, ' ')
                           .replace(/[0-9]{1,4}\s*명/g, ' ')
                           .replace(/\s+/g, ' ').trim();
               if (/^판매자\s*보기$/.test(base)) return base;
               if (/^(다른|전체)\s*판매자\s*보기$/.test(base)) return base;
-              if (/^판매자\s*(전체\s*보기|모두\s*보기|목록\s*보기)$/.test(base)) return base;
-              if (/^판매자\s*(선택|목록|고르기)$/.test(base)) return base;
+              if (/^판매자\s*(전체\s*보기|모두\s*보기|목록\s*보기|더\s*보기)$/.test(base)) return base;
+              if (/^판매자\s*(선택|목록|고르기|바꾸기|변경)$/.test(base)) return base;
               if (/^판매자\s*[0-9]{1,4}\s*(명|개)?$/.test(s)) return s;
+              if (/^판매자\s*보기\s*[0-9]{1,4}\s*(명|개)?$/.test(s)) return s;
+              if (/^[0-9]{1,4}\s*명\s*보기$/.test(s)) return s;
+              // v2.12: 판매처(다른 구매처) 표현
+              if (/^(다른\s*)?판매처\s*(보기|선택|변경|바꾸기)$/.test(base)) return base;
+              if (/^판매처\s*[0-9]{1,4}\s*(곳|개|명)?$/.test(s)) return s;
+              // v2.12: 구매 바 안의 "보기(77)"·"보기" — 판매자 목록 진입 버튼이 숫자만 단 형태
+              if (/^보기$/.test(base) || /^보기\s*[0-9]{1,4}$/.test(s)) {
+                if (el && (H.inBuyArea(el) || H.viewBottom(el))) return s;
+              }
               return '';
             }
             function score(el) {
@@ -3112,10 +3395,11 @@ class CoupangWebEngine(private val webView: WebView) {
               if (el.disabled === true) return -1;
               var t = H.labelOf(el);
               var base = '';
-              try { base = entryBase(t); } catch (e) { base = ''; }
+              try { base = entryBase(t, el); } catch (e) { base = ''; }
               if (!base) return -1;
               var s = 60;
               if (H.inBuyArea(el)) s += 30;
+              if (H.viewBottom(el)) s += 10;
               if (tag === 'BUTTON' || tag === 'A') s += 16;
               var role = '';
               try { role = String((el.getAttribute && el.getAttribute('role')) || ''); } catch (e) {}
@@ -3143,22 +3427,50 @@ class CoupangWebEngine(private val webView: WebView) {
               var el = loose[m];
               if (H.kids(el).length > 3) continue;
               var t = H.norm(el.innerText || el.textContent);
-              if (!t || t.length > 30) continue;
+              if (!t || t.length > 34) continue;
               var base = '';
-              try { base = entryBase(t); } catch (e) { base = ''; }
+              try { base = entryBase(t, el); } catch (e) { base = ''; }
               if (!base) continue;
               offer(el);
             }
             cands.sort(function (a, b) { return b.score - a.score; });
+
+            // v2.12: 글자로 못 찾았을 때 — 구매 바 안의 seller/vendor/offer 흔적을 마지막 후보로
+            var fallback = null;
+            if (!cands.length) {
+              var fb = document.querySelectorAll('button, a, [role="button"], div, span');
+              for (var f = 0; f < fb.length && f < 8000; f++) {
+                var fe = fb[f];
+                if (!H.visible(fe)) continue;
+                var ft = H.norm(fe.innerText || fe.textContent);
+                if (!ft || ft.length > 20) continue;
+                if (/장바구니|구매|바로|찜|공유|알림|문의|리뷰|후기|옵션/.test(ft)) continue;
+                var fh = H.hrefOf(fe);
+                var fc = H.classOf(fe);
+                if (!/vendor|seller|offer/i.test(fc + ' ' + fh)) continue;
+                if (!(H.inBuyArea(fe) || H.viewBottom(fe))) continue;
+                if (!fallback || H.depth(fe) > H.depth(fallback)) fallback = fe;
+              }
+              if (fallback) {
+                cands.push({ el: fallback, score: 45, label: H.labelOf(fallback),
+                  tag: String(fallback.tagName || '').toUpperCase() });
+              }
+            }
+
             var brief = [];
             for (var c = 0; c < cands.length && c < 5; c++) {
               brief.push({ tag: cands[c].tag, label: cands[c].label, score: cands[c].score,
                 href: H.hrefOf(cands[c].el), cls: H.classOf(cands[c].el).slice(0, 60) });
             }
+            // v2.12: 실패해도 다음 진단이 되도록 구매 바 상태·글자 샘플을 항상 남깁니다.
+            var bar = { ready: false, text: '', buttons: [] };
+            try { bar = H.barInfo() || bar; } catch (e) {}
             var best = cands.length ? cands[0] : null;
             if (best) { try { best.el.setAttribute('data-cb-seller', '1'); } catch (e) {} }
             return JSON.stringify({ ok: true, found: !!best, label: best ? best.label : '',
-              score: best ? best.score : 0, candidates: brief, total: cands.length });
+              score: best ? best.score : 0, candidates: brief, total: cands.length,
+              fallback: !!fallback, bar_ready: !!bar.ready, bar_text: bar.text || '',
+              entry_candidates: bar.buttons || [] });
           } catch (e) {
             return JSON.stringify({ ok: false, found: false, error: String(e) });
           }
@@ -4389,6 +4701,9 @@ class CoupangWebEngine(private val webView: WebView) {
         (function () {
           try {
             var pid = '__PID__';
+            // v2.12: 요청한 옵션 번호. 비어 있거나 치환되지 않았으면(__...) 모든 카드 링크를 허용하던 예전 동작 그대로입니다.
+            var itemKey = '__ITEM_KEY__';
+            if (itemKey === '__NO_KEY__' || itemKey.indexOf('__') === 0) itemKey = '';
             function visible(el) {
               try {
                 var r = el.getBoundingClientRect();
@@ -4418,6 +4733,7 @@ class CoupangWebEngine(private val webView: WebView) {
             var targetHref = '';
             var targetRank = 99;
             var skipped = 0;
+            var itemSkipped = 0;
             var scanned = 0;
             for (var i = 0; i < links.length && i < 400; i++) {
               var href = String((links[i].getAttribute && links[i].getAttribute('href')) || '');
@@ -4427,6 +4743,12 @@ class CoupangWebEngine(private val webView: WebView) {
               // 같은 상품을 가리키는 부가 링크(다른 판매자·리뷰·Q&A·판매자 상품·옵션 아이템)는 누르지 않습니다.
               if (blockedRe.test(href) || href.indexOf('/item/') >= 0) { skipped++; continue; }
               if (!pathRe.test(href)) continue;
+              // v2.12: 옵션 번호를 지정받았다면 그 옵션이 달린 링크만 누릅니다.
+              //   홈 피드 카드(vendorItemId=91961118273 등)를 누르면 요청한 옵션이 덮어써집니다.
+              if (itemKey) {
+                var vm = href.match(/[?&](?:vendorItemId|itemId)=([0-9]+)/i);
+                if (!vm || vm[1] !== itemKey) { skipped++; itemSkipped++; continue; }
+              }
               if (!visible(links[i])) continue;
               var rank = isCardHref(href) ? 0 : 1;
               if (target && rank >= targetRank) continue;
@@ -4437,8 +4759,9 @@ class CoupangWebEngine(private val webView: WebView) {
             }
             if (!target) {
               return JSON.stringify({
-                ok: true, clicked: false, skipped: skipped, scanned: scanned,
-                reason: skipped > 0 ? 'only_offer_links' : 'no_link'
+                ok: true, clicked: false, skipped: skipped, scanned: scanned, item_skipped: itemSkipped,
+                item_key: itemKey || null,
+                reason: itemSkipped > 0 ? 'item_key_mismatch' : (skipped > 0 ? 'only_offer_links' : 'no_link')
               });
             }
             try { target.scrollIntoView({ block: 'center' }); } catch (e) {}

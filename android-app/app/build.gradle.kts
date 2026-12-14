@@ -32,8 +32,8 @@ android {
         targetSdk = 34
         // 설치된 SDK 와 맞춥니다(빌드 환경이 35.0.0 만 있어 AGP 기본값 34.0.0 다운로드를 피함)
         buildToolsVersion = "35.0.0"
-        versionCode = 20
-        versionName = "2.11"
+        versionCode = 21
+        versionName = "2.12"
         // 공개 저장소에는 실제 값을 두지 않습니다(local-script.properties 또는 앱 화면에서 설정).
         buildConfigField("String", "SCRIPT_URL", scriptField("scriptUrl"))
         buildConfigField("String", "SCRIPT_TOKEN", scriptField("scriptToken"))

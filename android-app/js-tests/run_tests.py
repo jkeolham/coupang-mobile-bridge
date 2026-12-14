@@ -972,8 +972,8 @@ def test_v22_browser_disguise_source():
 
     gradle = open(os.path.join(ROOT, 'android-app/app/build.gradle.kts'), encoding='utf-8').read()
     check('androidx.webkit 의존성', 'androidx.webkit:webkit:1.11.0' in gradle, None)
-    check('versionName 2.11', 'versionName = "2.11"' in gradle, None)
-    check('versionCode 20', 'versionCode = 20' in gradle, None)
+    check('versionName 2.12', 'versionName = "2.12"' in gradle, None)
+    check('versionCode 21', 'versionCode = 21' in gradle, None)
 
     raw = ('Mozilla/5.0 (Linux; Android 14; SM-F966N Build/UP1A.231005.007; wv) '
            'AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/130.0.0.0 Mobile Safari/537.36')
@@ -1122,8 +1122,8 @@ def test_v23_product_landing_and_budget_source():
     check('예산 부족 시 시작 안 함', 'remaining < MIN_JOB_MS' in jr, None)
 
     gradle = open(os.path.join(ROOT, 'android-app/app/build.gradle.kts'), encoding='utf-8').read()
-    check('versionName 2.11', 'versionName = "2.11"' in gradle, None)
-    check('versionCode 20', 'versionCode = 20' in gradle, None)
+    check('versionName 2.12', 'versionName = "2.12"' in gradle, None)
+    check('versionCode 21', 'versionCode = 21' in gradle, None)
 
 
 # ---------------------------------------------------------------------------
@@ -1190,8 +1190,8 @@ def test_v24_push_worker_source():
     check('작업 알림 문구', 'worker_notification_title' in strings and 'worker_channel_name' in strings, None)
 
     gradle = open(os.path.join(ROOT, 'android-app/app/build.gradle.kts'), encoding='utf-8').read()
-    check('versionName 2.11', 'versionName = "2.11"' in gradle, None)
-    check('versionCode 20', 'versionCode = 20' in gradle, None)
+    check('versionName 2.12', 'versionName = "2.12"' in gradle, None)
+    check('versionCode 21', 'versionCode = 21' in gradle, None)
 
 
 def test_v24_chrome_error_detection_source():
@@ -1727,6 +1727,179 @@ def test_v211_seller_flow_source():
     check('판매자 상품 준비 대기 8초', 'SELLER_ROW_READY_MS = 8_000L' in kt, None)
 
 
+# ---------------------------------------------------------------------------
+# v2.12: 구매 바 대기·판매자 진입 탐색 보강
+#   실기기(job_20261215_064256_0160)에서 상품 제목만 보고 ready 로 통과해(1.79초)
+#   구매 바가 그려지기 전에 담기 탐색이 돌았고 `debug.total: 0`, `entry_candidates: []` 로 끝났습니다.
+#   → CART_READY_JS 가 실제 구매 바 액션을 기다리고, 실패해도 화면 버튼 글자를 남깁니다.
+# ---------------------------------------------------------------------------
+READY_TITLE_ONLY_HTML = """<html><head><title>몬스터에너지 - 쿠팡!</title></head><body>
+<header class="twc-gnb"><a href="https://m.coupang.com/nm/cart" class="gnb-cart"><span class="cart-count">1</span></a></header>
+<h1 class="prod-buy-header__title">몬스터에너지 드링크 제로 슈거, 355ml, 24개</h1>
+<div class="prod-buy-header__price"><span class="prod-sale-price">31,480원</span></div>
+</body></html>"""
+
+BARE_BOGGI_HTML = """<html><head><title>몬스터에너지 - 쿠팡!</title></head><body>
+<h1 class="prod-buy-header__title">몬스터에너지 드링크 제로 슈거</h1>
+<div class="prod-buy-bar" style="position:fixed;top:740px;height:60px;width:400px">
+  <span class="buy-btn-cart" style="top:748px;height:44px;width:180px">장바구니 담기</span>
+  <span class="btn-vendor" style="top:748px;height:44px;width:100px">보기(77)</span>
+</div>
+</body></html>"""
+
+NO_ENTRY_BAR_HTML = """<html><head><title>몬스터에너지 - 쿠팡!</title></head><body>
+<h1 class="prod-buy-header__title">몬스터에너지 드링크 제로 슈거</h1>
+<div class="prod-buy-bar" style="position:fixed;top:740px;height:60px;width:400px">
+  <span class="buy-btn-wish" style="top:748px;height:44px;width:60px">찜</span>
+  <span class="buy-btn-share" style="top:748px;height:44px;width:60px">공유</span>
+</div>
+</body></html>"""
+
+
+def ready_value(ctx):
+    """CART_READY_JS 는 '1'/'0' 숫자를 돌려줍니다."""
+    return int(ctx.eval(js_from_kt('CART_READY_JS')))
+
+
+def test_v212_cart_ready_waits_for_buy_bar():
+    print('[77] v2.12 구매 바 대기: 상품 제목만으로는 통과하지 않고, 구매 바 액션이 그려지면 통과')
+    ctx = make_ctx(READY_TITLE_ONLY_HTML, 'https://www.coupang.com/vp/products/8278400024?itemId=23864855409&vendorItemId=23864855409')
+    check('제목만 있을 때 ready 0', ready_value(ctx) == 0, ready_value(ctx))
+    check('상단 장바구니 링크는 신호가 아님', ctx.eval("document.querySelectorAll('a.gnb-cart').length") == 1, None)
+    # 구매 바(하단 고정)가 그려지면 액션 글자가 낯설어도(선물하기) 통과해야 합니다.
+    ctx.eval("__mk('div',{'class':'purchase-area','style':'position:fixed;top:740px;height:60px;width:400px'},'','body');")
+    ctx.eval("__mk('span',{'class':'gift-btn','style':'top:748px;height:44px;width:120px'},'선물하기','.purchase-area');")
+    check('구매 바가 그려지면 ready 1', ready_value(ctx) == 1, ready_value(ctx))
+
+    ctx2 = make_ctx(READY_TITLE_ONLY_HTML, 'https://m.coupang.com/vp/products/8278400024')
+    ctx2.eval("__mk('div',{'class':'prod-buy-bar','style':'position:fixed;top:740px;height:60px;width:400px'},'','body');")
+    ctx2.eval("__mk('span',{'class':'btn-seller','style':'top:748px;height:44px;width:100px'},'판매자 보기(77)','.prod-buy-bar');")
+    check('판매자 보기(77) 구매 바 ready 1', ready_value(ctx2) == 1, ready_value(ctx2))
+
+    ctx3 = make_ctx(READY_TITLE_ONLY_HTML, 'https://m.coupang.com/vp/products/8278400024')
+    ctx3.eval("__mk('div',{'class':'prod-buy-bar','style':'position:fixed;top:740px;height:60px;width:400px'},'','body');")
+    ctx3.eval("__mk('span',{'class':'btn-soldout','style':'top:748px;height:44px;width:120px'},'품절','.prod-buy-bar');")
+    check('품절도 구매 바 신호', ready_value(ctx3) == 1, ready_value(ctx3))
+
+
+def test_v212_diag_keeps_buy_bar_samples():
+    print('[78] v2.12 담기 실패 진단: 구매 바 상태·화면 버튼 글자(최대 15개)를 debug 에 남긴다')
+    bar_only_html = """<html><head><title>몬스터에너지 - 쿠팡!</title></head><body>
+<h1 class="prod-buy-header__title">몬스터에너지 드링크 제로 슈거, 355ml, 24개</h1>
+<div class="prod-buy-bar" style="position:fixed;top:740px;height:60px;width:400px">
+  <span class="btn-seller" style="top:748px;height:44px;width:100px">보기(77)</span>
+</div>
+</body></html>"""
+    ctx = make_ctx(bar_only_html, 'https://www.coupang.com/vp/products/8278400024?itemId=23864855409&vendorItemId=23864855409')
+    click = run(ctx, cart_click_js())
+    dbg = click.get('debug') or {}
+    check('담기 클릭 없음', click.get('clicked') is False, click)
+    check('bar_ready true', dbg.get('bar_ready') is True, dbg.get('bar_ready'))
+    check('bar_text 에 버튼 글자', '보기(77)' in (dbg.get('bar_text') or ''), dbg.get('bar_text'))
+    buttons = dbg.get('buttons') or []
+    labels = [b.get('label') for b in buttons]
+    check('buttons 샘플 있음', len(buttons) >= 1, buttons)
+    check('buttons 최대 15개', len(buttons) <= 15, len(buttons))
+    check('보기(77) 샘플 포함', any('보기(77)' in str(l) for l in labels), labels)
+    check('구매바 표시', any(b.get('in_buy_bar') or b.get('bottom') for b in buttons), buttons)
+
+
+def test_v212_seller_entry_bare_boggi():
+    print('[79] v2.12 판매자 진입: 구매 바의 "보기(77)"·"판매처 보기"를 잡고, 구매 바 밖의 "보기"는 무시')
+    ctx = make_ctx(BARE_BOGGI_HTML, 'https://www.coupang.com/vp/products/8278400024')
+    ctx.eval(js_from_kt('ADD_BUTTON_JS'))
+    entry = run(ctx, js_from_kt('SELLER_ENTRY_JS'))
+    check('보기(77) 찾음', entry.get('found') is True, entry)
+    check('라벨 보기(77)', '보기(77)' in (entry.get('label') or ''), entry.get('label'))
+    click = run(ctx, js_from_kt('SELLER_ENTRY_CLICK_JS'))
+    check('진입 클릭', click.get('clicked') is True, click)
+
+    seller_label_html = """<html><head><title>몬스터에너지 - 쿠팡!</title></head><body>
+<h1 class="prod-buy-header__title">몬스터에너지 드링크 제로 슈거</h1>
+<div class="prod-buy-bar" style="position:fixed;top:740px;height:60px;width:400px">
+  <a href="https://www.coupang.com/vp/products/8278400024/item/1/offerList" style="top:748px;height:44px;width:150px">판매처 보기</a>
+</div>
+</body></html>"""
+    ctx2 = make_ctx(seller_label_html, 'https://www.coupang.com/vp/products/8278400024')
+    ctx2.eval(js_from_kt('ADD_BUTTON_JS'))
+    entry2 = run(ctx2, js_from_kt('SELLER_ENTRY_JS'))
+    check('판매처 보기 찾음', entry2.get('found') is True, entry2)
+
+    decoy_boggi_html = """<html><head><title>몬스터에너지 - 쿠팡!</title></head><body>
+<h1 class="prod-buy-header__title">몬스터에너지 드링크 제로 슈거</h1>
+<a class="review-more" href="https://m.coupang.com/vp/products/8278400024/review">보기</a>
+<div class="prod-feed"><span class="more">보기</span></div>
+</body></html>"""
+    ctx3 = make_ctx(decoy_boggi_html, 'https://m.coupang.com/vp/products/8278400024')
+    ctx3.eval(js_from_kt('ADD_BUTTON_JS'))
+    entry3 = run(ctx3, js_from_kt('SELLER_ENTRY_JS'))
+    check('구매 바 밖의 보기는 무시', entry3.get('found') is False, entry3)
+
+
+def test_v212_seller_entry_failure_candidates():
+    print('[80] v2.12 판매자 진입 실패: 구매 바 글자 샘플(entry_candidates)과 bar_ready 를 남긴다')
+    ctx = make_ctx(NO_ENTRY_BAR_HTML, 'https://www.coupang.com/vp/products/8278400024')
+    ctx.eval(js_from_kt('ADD_BUTTON_JS'))
+    entry = run(ctx, js_from_kt('SELLER_ENTRY_JS'))
+    check('찾지 못함', entry.get('found') is False, entry)
+    check('bar_ready true', entry.get('bar_ready') is True, entry.get('bar_ready'))
+    cands = entry.get('entry_candidates') or []
+    labels = [c.get('label') for c in cands]
+    check('entry_candidates 최대 15개', 0 < len(cands) <= 15, len(cands))
+    check('찜·공유 샘플 포함', any(str(l) in ('찜', '공유') for l in labels), labels)
+
+
+def test_v212_product_link_respects_item_key():
+    print('[81] v2.12 카드 클릭: 옵션 번호를 지정받으면 다른 vendorItemId 카드를 누르지 않는다')
+    html = """<html><head><title>홈 - 쿠팡!</title></head><body>
+<a class="feed-card" href="https://www.coupang.com/vp/products/8278400024?vendorItemId=91961118273&sourceType=HOME_PERSONALIZED_ADS">몬스터에너지</a>
+<a class="canonical-card" href="https://www.coupang.com/vp/products/8278400024">몬스터에너지 제로</a>
+</body></html>"""
+    ctx = make_ctx(html, 'https://m.coupang.com/')
+    js = js_from_kt('PRODUCT_LINK_JS').replace('__PID__', '8278400024').replace('__ITEM_KEY__', '23864855409')
+    res = run(ctx, js)
+    check('클릭 없음', res.get('clicked') is False, res)
+    check('사유 item_key_mismatch', res.get('reason') == 'item_key_mismatch', res.get('reason'))
+    check('건너뛴 카드 2개', res.get('item_skipped') == 2, res.get('item_skipped'))
+    check('실제 클릭 0회', ctx.eval('__clicks.length') == 0, ctx.eval('__clicks.length'))
+
+    ctx2 = make_ctx(html.replace('vendorItemId=91961118273', 'vendorItemId=23864855409'), 'https://m.coupang.com/')
+    res2 = run(ctx2, js)
+    check('같은 옵션 카드은 클릭', res2.get('clicked') is True, res2)
+    check('클릭 1회', ctx2.eval('__clicks.length') == 1, ctx2.eval('__clicks.length'))
+
+    ctx3 = make_ctx(html, 'https://m.coupang.com/')
+    js_no_key = js_from_kt('PRODUCT_LINK_JS').replace('__PID__', '8278400024')
+    res3 = run(ctx3, js_no_key)
+    check('옵션 번호 없으면 예전처럼 클릭', res3.get('clicked') is True, res3)
+
+
+def test_v212_source():
+    print('[82] v2.12 소스: 구매 바 대기·재탐색·옵션 번호 대조·버전')
+    kt = open(KT, encoding='utf-8').read()
+    ready = js_from_kt('CART_READY_JS')
+    check('제목 통과는 6초 안전장치 뒤에만', '__cbCartReadyAt >= 6000' in ready, None)
+    check('구매 바 액션 글자 대기', '장바구니\\s*담기' in ready and '판매자\\s*보기' in ready, None)
+    check('구매 바 컨테이너 확인', 'buy' in ready and 'inBottom' in ready, None)
+    add = js_from_kt('ADD_BUTTON_JS')
+    check('버튼 샘플 도우미', 'H.sampleButtons' in add and 'H.barInfo' in add, None)
+    check('진단에 bar_ready', 'out.bar_ready' in add and 'out.buttons' in add, None)
+    seller = js_from_kt('SELLER_ENTRY_JS')
+    check('구매 바의 보기(77) 인정', '/^보기$/' in seller and 'viewBottom' in seller, None)
+    check('entry_candidates 반환', 'entry_candidates' in seller, None)
+    check('담기 재탐색 함수', 'private fun clickAddButton(' in kt, None)
+    check('구매 바 대기 예산', 'BUY_BAR_WAIT_MS = 8_000L' in kt, None)
+    check('재탐색 횟수 상한', 'ADD_RETRY_TRIES = 4' in kt, None)
+    check('옵션 번호 비교', 'private fun itemKeyDiffers(' in kt and 'private fun itemIdsIn(' in kt, None)
+    check('결과에 item_id_requested', 'item_id_requested' in kt, None)
+    check('결과에 item_id_landed', 'item_id_landed' in kt, None)
+    check('카드 클릭 생략(옵션 번호)', '옵션 번호 지정 → 화면 내 카드 클릭 생략' in kt, None)
+    check('PRODUCT_LINK_JS 옵션 키', '_ITEM_KEY_' in kt, None)
+    gradle = open(os.path.join(ROOT, 'android-app/app/build.gradle.kts'), encoding='utf-8').read()
+    check('versionCode 21', 'versionCode = 21' in gradle, None)
+    check('versionName 2.12 (gradle)', 'versionName = "2.12"' in gradle, None)
+
+
 def main():
     for fn in [
         test_product_price_origin_vs_sale,
@@ -1806,6 +1979,12 @@ def main():
         test_v211_seller_skips_soldout_rows,
         test_v211_seller_entry_decoys,
         test_v211_seller_flow_source,
+        test_v212_cart_ready_waits_for_buy_bar,
+        test_v212_diag_keeps_buy_bar_samples,
+        test_v212_seller_entry_bare_boggi,
+        test_v212_seller_entry_failure_candidates,
+        test_v212_product_link_respects_item_key,
+        test_v212_source,
     ]:
         try:
             fn()
