@@ -1,0 +1,61 @@
+{
+  "ok": true,
+  "job_id": "job_20261215_200815_0162",
+  "type": "product",
+  "status": "done",
+  "attempts": 1,
+  "created_at": "2026-12-15T11:08:15.381Z",
+  "finished_at": "2026-12-15T11:08:23.027Z",
+  "done": true,
+  "ok_result": true,
+  "result": {
+    "ok": true,
+    "type": "product",
+    "url": "https://www.coupang.com/vp/products/8278400024?itemId=23864855409&vendorItemId=91961118273",
+    "title": "몬스터에너지 드링크 제로 슈거, 355ml, 24개 - 에너지음료 | 쿠팡",
+    "product_id": "8278400024",
+    "name": "몬스터에너지 드링크 제로 슈거, 355ml, 24개",
+    "price": 1001,
+    "price_source": "top_text",
+    "price_candidates": [
+      {
+        "value": 1001,
+        "source": "top_text",
+        "rank": 4
+      },
+      {
+        "value": 31100,
+        "source": "top_text",
+        "rank": 4
+      }
+    ],
+    "list_price": 43200,
+    "discount_rate": "28%",
+    "seller": "제시사항보다 관계법령이 우선합니다.",
+    "sold_out": false,
+    "has_cart_button": true,
+    "cart_button_text": "장바구니 담기",
+    "options": [],
+    "rocket": true,
+    "item_id": "23864855409",
+    "item_id_landed": "23864855409,91961118273",
+    "option_requested": "",
+    "option_selected": false,
+    "selected_option": "",
+    "option_reason": "item_id_only",
+    "final_url": "https://www.coupang.com/vp/products/8278400024?itemId=23864855409&vendorItemId=91961118273",
+    "attempts": [
+      {
+        "how": "direct",
+        "url": "https://m.coupang.com/vp/products/8278400024?itemId=23864855409&vendorItemId=23864855409",
+        "referer": "https://m.coupang.com/",
+        "landed": "https://www.coupang.com/vp/products/8278400024?itemId=23864855409&vendorItemId=91961118273",
+        "item_ids": "23864855409,91961118273",
+        "bounced": false,
+        "on_product": true
+      }
+    ],
+    "elapsed_ms": 4058
+  },
+  "error": null
+}

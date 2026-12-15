@@ -1,0 +1,62 @@
+{
+  "ok": true,
+  "job_id": "job_20261215_201122_0170",
+  "type": "product",
+  "status": "done",
+  "attempts": 1,
+  "created_at": "2026-12-15T11:11:22.824Z",
+  "finished_at": "2026-12-15T11:11:33.323Z",
+  "done": true,
+  "ok_result": false,
+  "result": {
+    "ok": false,
+    "type": "product",
+    "stage": "not_product_page",
+    "error": "상품 상세로 이동하지 못했습니다. 쿠팡이 상세 주소를 홈으로 리다이렉트했습니다(현재: https://www.coupang.com/np/search?q=9555806070&channel=user&listSize=20). 직접 이동·상품번호 검색 후 카드 클릭·다른 호스트 재시도를 모두 시도했습니다.",
+    "url": "https://www.coupang.com/vp/products/9555806070?itemId=28608323226&vendorItemId=28608323226",
+    "elapsed_ms": 6778,
+    "product_id": "9555806070",
+    "final_url": "https://www.coupang.com/np/search?q=9555806070&channel=user&listSize=20",
+    "bounce": true,
+    "bounce_url": "https://www.coupang.com/",
+    "attempts": [
+      {
+        "how": "direct",
+        "url": "https://m.coupang.com/vp/products/9555806070?itemId=28608323226&vendorItemId=28608323226",
+        "referer": "https://m.coupang.com/",
+        "landed": "https://www.coupang.com/",
+        "item_ids": "",
+        "bounced": true,
+        "on_product": false
+      },
+      {
+        "how": "search_click",
+        "url": "https://m.coupang.com/nm/search?q=9555806070&channel=user&listSize=20",
+        "referer": "https://m.coupang.com/",
+        "landed": "https://www.coupang.com/np/search?q=9555806070&channel=user&listSize=20",
+        "item_ids": "",
+        "bounced": false,
+        "on_product": false
+      },
+      {
+        "how": "alt_host",
+        "url": "https://www.coupang.com/vp/products/9555806070?itemId=28608323226&vendorItemId=28608323226",
+        "referer": "https://www.coupang.com/",
+        "landed": "https://www.coupang.com/np/search?q=9555806070&channel=user&listSize=20",
+        "item_ids": "",
+        "bounced": false,
+        "on_product": false
+      },
+      {
+        "how": "ensure",
+        "url": "https://m.coupang.com/vp/products/9555806070?itemId=28608323226&vendorItemId=28608323226",
+        "referer": "https://m.coupang.com/",
+        "landed": "https://www.coupang.com/np/search?q=9555806070&channel=user&listSize=20",
+        "item_ids": "",
+        "bounced": false,
+        "on_product": false
+      }
+    ]
+  },
+  "error": "상품 상세로 이동하지 못했습니다. 쿠팡이 상세 주소를 홈으로 리다이렉트했습니다(현재: https://www.coupang.com/np/search?q=9555806070&channel=user&listSize=20). 직접 이동·상품번호 검색 후 카드 클릭·다른 호스트 재시도를 모두 시도했습니다."
+}

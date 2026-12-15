@@ -1,0 +1,50 @@
+{
+  "ok": true,
+  "job_id": "job_20261215_201146_0171",
+  "type": "product",
+  "status": "done",
+  "attempts": 1,
+  "created_at": "2026-12-15T11:11:46.806Z",
+  "finished_at": "2026-12-15T11:11:51.060Z",
+  "done": true,
+  "ok_result": true,
+  "result": {
+    "ok": true,
+    "type": "product",
+    "url": "https://www.coupang.com/vp/products/9555806070?itemId=28608323226&vendorItemId=95554430965",
+    "title": "몬스터에너지 드링크 울트라 바이올렛, 355ml, 24개 - 에너지음료 | 쿠팡",
+    "product_id": "9555806070",
+    "name": "몬스터에너지 드링크 울트라 바이올렛, 24개, 355ml",
+    "price": 320,
+    "price_source": "top_text",
+    "price_candidates": [
+      {
+        "value": 320,
+        "source": "top_text",
+        "rank": 4
+      },
+      {
+        "value": 32000,
+        "source": "top_text",
+        "rank": 4
+      }
+    ],
+    "list_price": 10280,
+    "discount_rate": "18%",
+    "seller": "특가",
+    "sold_out": false,
+    "has_cart_button": true,
+    "cart_button_text": "장바구니 담기",
+    "options": [],
+    "rocket": true,
+    "item_id": "28608323226",
+    "item_id_landed": "28608323226,95554430965",
+    "option_requested": "",
+    "option_selected": false,
+    "selected_option": "",
+    "option_reason": "item_id_only",
+    "final_url": "https://www.coupang.com/vp/products/9555806070?itemId=28608323226&vendorItemId=95554430965",
+    "elapsed_ms": 102
+  },
+  "error": null
+}

@@ -1,0 +1,76 @@
+{
+  "ok": true,
+  "job_id": "job_20261215_200850_0164",
+  "type": "search",
+  "status": "done",
+  "attempts": 1,
+  "created_at": "2026-12-15T11:08:50.575Z",
+  "finished_at": "2026-12-15T11:08:57.702Z",
+  "done": true,
+  "ok_result": true,
+  "result": {
+    "ok": true,
+    "type": "search",
+    "url": "https://www.coupang.com/np/search?component=&q=%ED%95%98%EC%9D%B4%ED%8A%B8%EC%A0%9C%EB%A1%9C+0.00+500ml+24%EA%B0%9C&traceId=mxolmg3t&channel=user",
+    "title": "쿠팡이 추천하는 하이트제로 0.00 500ml 24개 관련 혜택과 특가",
+    "items": [
+      {
+        "product_id": "6375335592",
+        "item_id": "19355787097",
+        "vendor_item_id": "19355787097",
+        "name": "하이트제로 0.00 무알콜 맥주, 500ml, 24개",
+        "price": 23700,
+        "rocket": true,
+        "url": "https://www.coupang.com/vp/products/6375335592?itemId=19355787097&vendorItemId=19355787097",
+        "image": "https://thumbnail.coupangcdn.com/thumbnails/remote/657x657q90trim/image/retail/images/1086893360710436-7baade39-c99a-4c0a-86ae-77f63c548800.jpg"
+      },
+      {
+        "product_id": "9649521988",
+        "item_id": "28840481351",
+        "vendor_item_id": "28840481351",
+        "name": "하이트제로 0.00 레몬유자, 24개, 350ml",
+        "price": 19800,
+        "rocket": true,
+        "url": "https://www.coupang.com/vp/products/9649521988?itemId=28840481351&vendorItemId=28840481351",
+        "image": "https://thumbnail.coupangcdn.com/thumbnails/remote/657x657q90trim/image/retail/images/2026/07/14/11/2/d8476fc2-1fea-443a-b91d-cd2c6fa1d7c8.jpg"
+      },
+      {
+        "product_id": "9457516020",
+        "item_id": "28384535126",
+        "vendor_item_id": "28384535126",
+        "name": "하이트진로 테라 제로 0.000, 24개, 500ml",
+        "price": 25500,
+        "rocket": true,
+        "url": "https://www.coupang.com/vp/products/9457516020?itemId=28384535126&vendorItemId=28384535126",
+        "image": "https://thumbnail.coupangcdn.com/thumbnails/remote/657x657q90trim/image/retail/images/24162214844498-26535b9e-2d07-4373-8fb3-571f2d3aa5b6.jpg"
+      },
+      {
+        "product_id": "9246016682",
+        "item_id": "28527196600",
+        "vendor_item_id": "28527196600",
+        "name": "CASS NEW 제로 0.00 논알콜 맥주, 350ml, 24개",
+        "price": 22240,
+        "rocket": true,
+        "url": "https://www.coupang.com/vp/products/9246016682?itemId=28527196600&vendorItemId=28527196600",
+        "image": "https://thumbnail.coupangcdn.com/thumbnails/remote/657x657q90trim/image/retail/images/2026/05/21/10/8/a18fef39-d1d9-4ebf-9cfd-ba6017c30446.jpg"
+      },
+      {
+        "product_id": "8990020378",
+        "item_id": "26332596077",
+        "vendor_item_id": "26332596077",
+        "name": "CASS 올제로 무알콜 맥주, 330ml, 24개",
+        "price": 15560,
+        "rocket": true,
+        "url": "https://www.coupang.com/vp/products/8990020378?itemId=26332596077&vendorItemId=26332596077",
+        "image": "https://thumbnail.coupangcdn.com/thumbnails/remote/657x657q90trim/image/retail/images/2025/08/14/15/2/56523d62-cd74-46e6-971a-18f136ba4bd1.png"
+      }
+    ],
+    "result_nodes": 30,
+    "widget_skipped": 0,
+    "count": 5,
+    "is_search": true,
+    "elapsed_ms": 2177,
+    "query": "하이트제로 0.00 500ml 24개"
+  },
+  "error": null
+}

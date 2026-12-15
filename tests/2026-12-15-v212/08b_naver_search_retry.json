@@ -1,0 +1,117 @@
+{
+  "ok": true,
+  "job_id": "job_20261215_201057_0169",
+  "type": "search",
+  "status": "done",
+  "attempts": 1,
+  "created_at": "2026-12-15T11:10:57.678Z",
+  "finished_at": "2026-12-15T11:11:11.760Z",
+  "done": true,
+  "ok_result": true,
+  "result": {
+    "ok": true,
+    "type": "naver_search",
+    "site": "naver",
+    "url": "https://msearch.shopping.naver.com/search/all?query=%EC%8B%A0%EB%9D%BC%EB%A9%B4",
+    "title": "네이버쇼핑",
+    "items": [],
+    "count": 0,
+    "blocked": true,
+    "diag": {
+      "links": 0,
+      "next_data_used": false,
+      "result_nodes": 0
+    },
+    "block_reason": "naver_restricted",
+    "query": "신라면",
+    "elapsed_ms": 8718,
+    "ready_wait_ms": 8714,
+    "nav_diag": {
+      "kind": "search",
+      "requested": "신라면",
+      "product_id": "신라면",
+      "final_url": "https://msearch.shopping.naver.com/search/all?query=%EC%8B%A0%EB%9D%BC%EB%A9%B4",
+      "ready_state": "complete",
+      "ready_wait_ms": 8714,
+      "spa_settled": true,
+      "has_preloaded_state": false,
+      "preloaded_keys": [],
+      "body_text_len": 301,
+      "visible_buttons": [
+        {
+          "tag": "A",
+          "text": "원클릭 진단",
+          "cls": "",
+          "aria": ""
+        },
+        {
+          "tag": "A",
+          "text": "네이버쇼핑 고객센터",
+          "cls": "",
+          "aria": ""
+        }
+      ],
+      "bottom_bar_buttons": [
+        {
+          "tag": "DIV",
+          "text": "쇼핑 서비스 접속이 일시적으로 제한되었습니다",
+          "aria": "",
+          "cls": "content_error",
+          "y": -142,
+          "h": 447,
+          "icon": false
+        },
+        {
+          "tag": "DIV",
+          "text": "쇼핑 서비스 접속이 일시적으로 제한되었습니다",
+          "aria": "",
+          "cls": "head",
+          "y": -2,
+          "h": 25,
+          "icon": false
+        },
+        {
+          "tag": "DIV",
+          "text": "네이버는 안정적인 쇼핑 서비스 제공하고자 시",
+          "aria": "",
+          "cls": "desc",
+          "y": 31,
+          "h": 34,
+          "icon": false
+        },
+        {
+          "tag": "DIV",
+          "text": "위와 같은 접근이 아님에도 접속이 제한된 경",
+          "aria": "",
+          "cls": "footer",
+          "y": 190,
+          "h": 51,
+          "icon": false
+        },
+        {
+          "tag": "A",
+          "text": "원클릭 진단",
+          "aria": "",
+          "cls": "",
+          "y": 190,
+          "h": 34,
+          "icon": false
+        },
+        {
+          "tag": "A",
+          "text": "네이버쇼핑 고객센터",
+          "aria": "",
+          "cls": "",
+          "y": 224,
+          "h": 17,
+          "icon": false
+        }
+      ],
+      "bottom_bar_scrolls": 0,
+      "bottom_bar_wait_ms": 0,
+      "title": "네이버쇼핑",
+      "elapsed_ms": 8721
+    }
+  },
+  "error": null
+}

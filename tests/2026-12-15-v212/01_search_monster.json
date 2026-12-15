@@ -1,0 +1,76 @@
+{
+  "ok": true,
+  "job_id": "job_20261215_200758_0161",
+  "type": "search",
+  "status": "done",
+  "attempts": 1,
+  "created_at": "2026-12-15T11:07:58.554Z",
+  "finished_at": "2026-12-15T11:08:08.357Z",
+  "done": true,
+  "ok_result": true,
+  "result": {
+    "ok": true,
+    "type": "search",
+    "url": "https://www.coupang.com/np/search?component=&q=%EB%AA%AC%EC%8A%A4%ED%84%B0%EC%97%90%EB%84%88%EC%A7%80+%EC%A0%9C%EB%A1%9C+%EC%8A%88%EA%B1%B0+355ml+24%EA%B0%9C&traceId=mxolldyc&channel=user",
+    "title": "쿠팡이 추천하는 몬스터에너지 제로 슈거 355ml 24개 관련 혜택과 특가",
+    "items": [
+      {
+        "product_id": "9555806070",
+        "item_id": "28608323226",
+        "vendor_item_id": "28608323226",
+        "name": "몬스터에너지 드링크 울트라 바이올렛, 24개, 355ml",
+        "price": 32000,
+        "rocket": true,
+        "url": "https://www.coupang.com/vp/products/9555806070?itemId=28608323226&vendorItemId=28608323226",
+        "image": "https://thumbnail.coupangcdn.com/thumbnails/remote/657x657q90trim/image/retail/images/2026/06/04/10/9/803d2554-7e52-4603-8915-5acb82412fd5.jpg"
+      },
+      {
+        "product_id": "9738768669",
+        "item_id": "29147007548",
+        "vendor_item_id": "29147007548",
+        "name": "bang 에너지 피치 망고향 드링크, 24개, 355ml",
+        "price": 21550,
+        "rocket": true,
+        "url": "https://www.coupang.com/vp/products/9738768669?itemId=29147007548&vendorItemId=29147007548",
+        "image": "https://thumbnail.coupangcdn.com/thumbnails/remote/657x657q90trim/image/retail/images/43311246575042-2f1385dd-0dde-4d36-a040-31aa50423012.jpg"
+      },
+      {
+        "product_id": "8278400024",
+        "item_id": "23864855409",
+        "vendor_item_id": "23864855409",
+        "name": "몬스터에너지 드링크 제로 슈거, 355ml, 24개",
+        "price": 31100,
+        "rocket": true,
+        "url": "https://www.coupang.com/vp/products/8278400024?itemId=23864855409&vendorItemId=23864855409",
+        "image": "https://thumbnail.coupangcdn.com/thumbnails/remote/657x657q90trim/image/rs_quotation_api/vuafyr24/4b63ff8e8ca140a3bbc2745c0065520f.jpg"
+      },
+      {
+        "product_id": "8424947419",
+        "item_id": "24411503064",
+        "vendor_item_id": "24411503064",
+        "name": "몬스터에너지 울트라, 355ml, 24개",
+        "price": 30890,
+        "rocket": true,
+        "url": "https://www.coupang.com/vp/products/8424947419?itemId=24411503064&vendorItemId=24411503064",
+        "image": "https://thumbnail.coupangcdn.com/thumbnails/remote/657x657q90trim/image/retail/images/171386130734209-9f766858-2779-4538-aad5-594694d6b160.jpg"
+      },
+      {
+        "product_id": "7944876866",
+        "item_id": "21901502854",
+        "vendor_item_id": "21901502854",
+        "name": "몬스터에너지 드링크 울트라 피치 킨, 355ml, 24개",
+        "price": 30890,
+        "rocket": true,
+        "url": "https://www.coupang.com/vp/products/7944876866?itemId=21901502854&vendorItemId=21901502854",
+        "image": "https://thumbnail.coupangcdn.com/thumbnails/remote/657x657q90trim/image/retail/images/2025/02/11/16/0/acefeb7f-5c02-4afc-a013-3a69fec01362.jpg"
+      }
+    ],
+    "result_nodes": 36,
+    "widget_skipped": 0,
+    "count": 5,
+    "is_search": true,
+    "elapsed_ms": 4651,
+    "query": "몬스터에너지 제로 슈거 355ml 24개"
+  },
+  "error": null
+}

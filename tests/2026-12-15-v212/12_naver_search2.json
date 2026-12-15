@@ -1,0 +1,233 @@
+{
+  "ok": true,
+  "job_id": "job_20261215_201519_0175",
+  "type": "search",
+  "status": "done",
+  "attempts": 1,
+  "created_at": "2026-12-15T11:15:19.086Z",
+  "finished_at": "2026-12-15T11:15:42.514Z",
+  "done": true,
+  "ok_result": true,
+  "result": {
+    "ok": true,
+    "type": "naver_search",
+    "site": "naver",
+    "url": "https://search.shopping.naver.com/search/all?query=%EC%82%BC%EB%8B%A4%EC%88%98+2L",
+    "title": "",
+    "items": [],
+    "count": 0,
+    "blocked": false,
+    "diag": {
+      "links": 0,
+      "next_data_used": false,
+      "result_nodes": 0
+    },
+    "query": "삼다수 2L",
+    "elapsed_ms": 18056,
+    "ready_wait_ms": 18051,
+    "nav_diag": {
+      "kind": "search",
+      "requested": "삼다수 2L",
+      "product_id": "삼다수 2L",
+      "final_url": "https://search.shopping.naver.com/search/all?query=%EC%82%BC%EB%8B%A4%EC%88%98+2L",
+      "ready_state": "complete",
+      "ready_wait_ms": 18051,
+      "spa_settled": false,
+      "has_preloaded_state": false,
+      "preloaded_keys": [],
+      "body_text_len": 261,
+      "visible_buttons": [
+        {
+          "tag": "A",
+          "text": "NAVER",
+          "cls": "logo",
+          "aria": ""
+        },
+        {
+          "tag": "BUTTON",
+          "text": "새로고침",
+          "cls": "reload",
+          "aria": ""
+        },
+        {
+          "tag": "BUTTON",
+          "text": "확인",
+          "cls": "btn_login",
+          "aria": ""
+        },
+        {
+          "tag": "A",
+          "text": "이용약관",
+          "cls": "footer_item",
+          "aria": ""
+        },
+        {
+          "tag": "A",
+          "text": "개인정보처리방침",
+          "cls": "footer_item",
+          "aria": ""
+        },
+        {
+          "tag": "A",
+          "text": "책임의 한계와 법적고지",
+          "cls": "footer_item",
+          "aria": ""
+        },
+        {
+          "tag": "A",
+          "text": "회원정보 고객센터",
+          "cls": "footer_item",
+          "aria": ""
+        },
+        {
+          "tag": "A",
+          "text": "undefined",
+          "cls": "",
+          "aria": ""
+        }
+      ],
+      "bottom_bar_buttons": [
+        {
+          "tag": "DIV",
+          "text": "NAVER 보안 확인을 완료해 주세요. 이 ",
+          "aria": "",
+          "cls": "",
+          "y": 0,
+          "h": 810,
+          "icon": true
+        },
+        {
+          "tag": "DIV",
+          "text": "NAVER 보안 확인을 완료해 주세요. 이 ",
+          "aria": "",
+          "cls": "wrap",
+          "y": 0,
+          "h": 810,
+          "icon": true
+        },
+        {
+          "tag": "DIV",
+          "text": "NAVER",
+          "aria": "",
+          "cls": "",
+          "y": 0,
+          "h": 126,
+          "icon": false
+        },
+        {
+          "tag": "DIV",
+          "text": "NAVER",
+          "aria": "",
+          "cls": "header_inner",
+          "y": 48,
+          "h": 30,
+          "icon": false
+        },
+        {
+          "tag": "A",
+          "text": "NAVER",
+          "aria": "",
+          "cls": "logo",
+          "y": 48,
+          "h": 30,
+          "icon": false
+        },
+        {
+          "tag": "DIV",
+          "text": "보안 확인을 완료해 주세요. 이 절차는 귀하",
+          "aria": "",
+          "cls": "",
+          "y": 118,
+          "h": 558,
+          "icon": true
+        },
+        {
+          "tag": "DIV",
+          "text": "보안 확인을 완료해 주세요. 이 절차는 귀하",
+          "aria": "",
+          "cls": "login_wrap",
+          "y": 118,
+          "h": 558,
+          "icon": true
+        },
+        {
+          "tag": "DIV",
+          "text": "보안 확인을 완료해 주세요. 이 절차는 귀하",
+          "aria": "",
+          "cls": "panel_wrap",
+          "y": 118,
+          "h": 558,
+          "icon": true
+        },
+        {
+          "tag": "DIV",
+          "text": "보안 확인을 완료해 주세요. 이 절차는 귀하",
+          "aria": "",
+          "cls": "panel_inner",
+          "y": 119,
+          "h": 557,
+          "icon": true
+        },
+        {
+          "tag": "DIV",
+          "text": "보안 확인을 완료해 주세요. 이 절차는 귀하",
+          "aria": "",
+          "cls": "message_wrap",
+          "y": 139,
+          "h": 120,
+          "icon": false
+        },
+        {
+          "tag": "SPAN",
+          "text": "보안 확인을 완료해 주세요. 이 절차는 귀하",
+          "aria": "",
+          "cls": "message_text",
+          "y": 156,
+          "h": 86,
+          "icon": false
+        },
+        {
+          "tag": "DIV",
+          "text": "해당 영수증은 가상으로 제작된 것으로 실제 ",
+          "aria": "",
+          "cls": "captcha_wrap",
+          "y": 269,
+          "h": 299,
+          "icon": true
+        },
+        {
+          "tag": "DIV",
+          "text": "해당 영수증은 가상으로 제작된 것으로 실제 ",
+          "aria": "",
+          "cls": "",
+          "y": 283,
+          "h": 272,
+          "icon": true
+        },
+        {
+          "tag": "DIV",
+          "text": "해당 영수증은 가상으로 제작된 것으로 실제 ",
+          "aria": "",
+          "cls": "",
+          "y": 283,
+          "h": 272,
+          "icon": true
+        },
+        {
+          "tag": "DIV",
+          "text": "",
+          "aria": "",
+          "cls": "captcha_img_cover",
+          "y": 283,
+          "h": 174,
+          "icon": true
+        }
+      ],
+      "bottom_bar_scrolls": 0,
+      "bottom_bar_wait_ms": 0,
+      "title": "",
+      "elapsed_ms": 18068
+    }
+  },
+  "error": null
+}

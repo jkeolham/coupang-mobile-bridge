@@ -1,0 +1,86 @@
+{
+  "ok": true,
+  "job_id": "job_20261215_200940_0167",
+  "type": "health",
+  "status": "done",
+  "attempts": 1,
+  "created_at": "2026-12-15T11:09:40.911Z",
+  "finished_at": "2026-12-15T11:09:44.925Z",
+  "done": true,
+  "ok_result": true,
+  "result": {
+    "ok": true,
+    "type": "health",
+    "app": "coupang-mobile-bridge",
+    "version": "2.12",
+    "mode": "fcm",
+    "fcm_registered": true,
+    "fcm_token_tail": "0Eg1LklI",
+    "last_push_at": 1797332981603,
+    "webview_ready": true,
+    "headless_webview": false,
+    "foreground_worker": true,
+    "webview_profile": {
+      "user_agent": "Mozilla/5.0 (Linux; Android 17; SM-F971N Build/CP2A.260605.016) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.8127.92 Mobile Safari/537.36",
+      "user_agent_raw": "Mozilla/5.0 (Linux; Android 17; SM-F971N Build/CP2A.260605.016; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/158.0.8127.92 Mobile Safari/537.36",
+      "wv_stripped": true,
+      "version_stripped": true,
+      "changed": true,
+      "user_agent_tail": "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.8127.92 Mobile Saf",
+      "requested_with": "unsupported",
+      "javascript": true,
+      "dom_storage": true,
+      "database": false,
+      "third_party_cookies": true,
+      "where": "화면"
+    },
+    "naver": {
+      "ok": true,
+      "type": "naver_login_status",
+      "site": "naver",
+      "mode": "status",
+      "logged_in": true,
+      "cookie_names": [
+        "NID_AUT",
+        "NID_SES"
+      ],
+      "hosts": [
+        "naver.com",
+        "nid.naver.com",
+        "shopping.naver.com",
+        "smartstore.naver.com",
+        "brand.naver.com"
+      ],
+      "found": {
+        "naver.com": [
+          "NID_AUT",
+          "NID_SES"
+        ],
+        "nid.naver.com": [
+          "NID_AUT",
+          "NID_SES"
+        ],
+        "shopping.naver.com": [
+          "NID_AUT",
+          "NID_SES"
+        ],
+        "smartstore.naver.com": [
+          "NID_AUT",
+          "NID_SES"
+        ],
+        "brand.naver.com": [
+          "NID_AUT",
+          "NID_SES"
+        ]
+      },
+      "cookie_count": 43,
+      "login_url": "https://nid.naver.com/nidlogin.login?mode=form&url=https%3A%2F%2Fshopping.naver.com%2F",
+      "cart_url": "https://shopping.naver.com/cart",
+      "checked_at": 1797332984238,
+      "message": "네이버 로그인됨 · 쿠키 43개 (naver.com, nid.naver.com, shopping.naver.com, smartstore.naver.com, brand.naver.com)"
+    },
+    "server": false,
+    "device": "z-fold8"
+  },
+  "error": null
+}
