@@ -93,6 +93,43 @@ object BridgeState {
     @Volatile
     var naverLoginCheckedAt: Long = 0L
 
+    // --- v2.13 대한항공 예약·발권 ---
+
+    /** 대한항공 로그인 상태(마지막 확인값). null 이면 아직 확인하지 않음 */
+    @Volatile
+    var kalLogin: Boolean? = null
+
+    /** 대한항공 관련 호스트의 쿠키 개수(이름은 노출하지 않음) */
+    @Volatile
+    var kalCookieCount: Int = 0
+
+    /** 마지막 대한항공 상태 확인 시각 (epoch ms) */
+    @Volatile
+    var kalLoginCheckedAt: Long = 0L
+
+    /** 대한항공 회원명(마스킹) */
+    @Volatile
+    var kalMemberNameMasked: String? = null
+
+    /** 스카이패스 번호(마스킹) */
+    @Volatile
+    var kalSkypassMasked: String? = null
+
+    /** 회원 등급 */
+    @Volatile
+    var kalTier: String? = null
+
+    /** 마지막으로 본 대한항공 페이지 URL */
+    @Volatile
+    var kalPageUrl: String? = null
+
+    /**
+     * v2.13: 결제·발권 핸드오프 대기 상태(url·사유·시각). 민감값은 담지 않습니다.
+     * non-null 이면 앱 화면을 대한항공 WebView 로 열어 사용자가 직접 인증을 마쳐야 합니다.
+     */
+    @Volatile
+    var kalPendingAuth: JSONObject? = null
+
     /** 서비스가 알림 문구를 갱신할 때 꽂아 두는 콜백 */
     @Volatile
     var notifier: ((String) -> Unit)? = null
@@ -137,7 +174,23 @@ object BridgeState {
         o.put("foreground_worker", foregroundWorker)
         o.put("app_visible", appVisible)
         o.put("naver", naverSnapshot())
+        o.put("koreanair", kalSnapshot())
         return o
+    }
+
+    /** v2.13: 대한항공 로그인·핸드오프 상태 한 덩어리(앱 화면·/health 공통) */
+    fun kalSnapshot(): JSONObject {
+        val k = JSONObject()
+        k.put("logged_in", kalLogin ?: JSONObject.NULL)
+        k.put("cookie_count", kalCookieCount)
+        k.put("checked_at", if (kalLoginCheckedAt > 0) kalLoginCheckedAt else JSONObject.NULL)
+        k.put("member_name_masked", kalMemberNameMasked ?: JSONObject.NULL)
+        k.put("skypass_no_masked", kalSkypassMasked ?: JSONObject.NULL)
+        k.put("tier", kalTier ?: JSONObject.NULL)
+        k.put("page_url", kalPageUrl ?: JSONObject.NULL)
+        k.put("awaiting_user_auth", kalPendingAuth != null)
+        k.put("login_url", KoreanAirWebEngine.LOGIN_URL)
+        return k
     }
 
     /** v2.5: 네이버 로그인·쿠키 상태 한 덩어리(앱 화면·/health·health 작업 공통) */

@@ -38,7 +38,10 @@ var ALLOWED_TYPES = ['search', 'product', 'cart_add', 'open', 'health',
   // v2.1: 폰 WebView 의 쿠키 초기화(차단 쿠키만 / 전체)
   'clear_cookies', 'clear_block_cookies', 'cookie_status',
   // v2.5: 네이버 쇼핑(스마트스토어·브랜드스토어) — 재배포 후 사용 가능
-  'naver_search', 'naver_product', 'naver_cart_add', 'naver_login_status'];
+  'naver_search', 'naver_product', 'naver_cart_add', 'naver_login_status',
+  // v2.13: 대한항공 예약·발권 — 재배포 후 사용 가능
+  'kal_status', 'kal_search', 'kal_mileage', 'kal_reservations',
+  'kal_book_prepare', 'kal_issue', 'kal_navigate', 'kal_dom_snapshot'];
 
 /**
  * v2.5 네이버 지원 방식 두 가지
@@ -49,13 +52,19 @@ var ALLOWED_TYPES = ['search', 'product', 'cart_add', 'open', 'health',
  */
 var NAVER_TYPES = ['naver_search', 'naver_product', 'naver_cart_add', 'naver_login_status'];
 
+/** v2.13 대한항공 — 재배포 전에도 site="koreanair" + 기존 type(search/open/health) 으로 일부 동작 */
+var KAL_TYPES = ['kal_status', 'kal_search', 'kal_mileage', 'kal_reservations',
+  'kal_book_prepare', 'kal_issue', 'kal_navigate', 'kal_dom_snapshot'];
+
 function normalizeSite_(req, params) {
   var type = String(req.type || '').toLowerCase();
   var site = String(params.site || params.target || '').toLowerCase().trim();
   if (NAVER_TYPES.indexOf(type) >= 0) site = 'naver';
+  if (KAL_TYPES.indexOf(type) >= 0) site = 'koreanair';
   if (!site && type === 'search' && params.query && params.naver === true) site = 'naver';
   if (site === 'naver_shopping') site = 'naver';
   if (site === 'coupang_shopping') site = 'coupang';
+  if (site === 'kal' || site === 'korean_air') site = 'koreanair';
   if (site) params.site = site;
   return site;
 }
@@ -208,8 +217,9 @@ function health_() {
     queue: counts,
     total: idx.length,
     allowed_types: ALLOWED_TYPES,
-    sites: { coupang: true, naver: true },
+    sites: { coupang: true, naver: true, koreanair: true },
     naver_note: 'type 에 naver_* 를 쓰거나 기존 type 에 params.site="naver" 를 넣으면 폰이 네이버로 작업합니다(재배포 전에는 후자).',
+    koreanair_note: 'type 에 kal_* 를 씁니다(v2.13 Apps Script 재배포 필요). 재배포 전에는 kal-status 는 health, kal-search 는 search+site=koreanair, kal-navigate 는 open+site=koreanair 로만 동작합니다.',
     fcm: {
       registered: !!fcmToken,
       token_prefix: fcmToken ? fcmToken.slice(0, 12) + '...' : null,
@@ -607,8 +617,28 @@ function summarize_(job) {
   var site = String(r.site || (job.params && job.params.site) || '');
   if (site === 'naver' || String(job.type || '').indexOf('naver_') === 0) {
     site = 'naver';
+  } else if (site === 'koreanair' || site === 'kal' || String(job.type || '').indexOf('kal_') === 0) {
+    site = 'koreanair';
   } else {
     site = site || 'coupang';
+  }
+  if (kind === 'kal_status') {
+    return { site: 'koreanair', logged_in: r.logged_in === true, message: r.message, member_name_masked: r.member_name_masked || null };
+  }
+  if (kind === 'kal_search') {
+    return { site: 'koreanair', origin: r.origin, destination: r.destination, depart_date: r.depart_date, mode: r.mode, count: r.count, first: r.items && r.items.length ? r.items[0].name : (r.flights && r.flights.length ? r.flights[0].flight_no : null) };
+  }
+  if (kind === 'kal_mileage') {
+    return { site: 'koreanair', total_mileage: r.total_mileage, tier: r.tier || null };
+  }
+  if (kind === 'kal_reservations') {
+    return { site: 'koreanair', count: r.count, pnrs: r.pnrs_found || [] };
+  }
+  if (kind === 'kal_book_prepare') {
+    return { site: 'koreanair', status: r.status, final_amount: r.final_amount, currency: r.currency, awaiting_confirm: !!r.awaiting_confirm };
+  }
+  if (kind === 'kal_issue') {
+    return { site: 'koreanair', status: r.status, ticketed: !!r.ticketed, pnr: r.pnr || null, e_ticket: r.e_ticket || null, final_amount: r.final_amount, payment_clicked: !!r.payment_clicked };
   }
   if (kind === 'search' || kind === 'naver_search') {
     return { site: site, query: r.query, count: r.count, first: r.items && r.items.length ? r.items[0].name : null, blocked: !!r.blocked };

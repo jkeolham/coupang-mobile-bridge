@@ -1,0 +1,72 @@
+# 쿠팡 모바일 브리지 버전 이력 (공개 저장소용)
+
+v1.3~v2.12 의 자세한 변경·빌드 기록은 `README.md` 의 각 버전 절과 「변경 이력」 표,
+`android-app/BUILD-NOTES.md` 에 있습니다. 이 문서는 새 버전부터 따로 모읍니다.
+
+## v2.13 (2026-12-23) — 대한항공 브리지 추가: 예약·발권
+
+**버전**: `versionName` `"2.13"`, `versionCode` 22 (v2.12 의 21 → 22)
+
+### 추가
+
+- `android-app/app/src/main/java/com/hoeunworks/coupangbridge/KoreanAirWebEngine.kt` (신규)
+  - 대한항공(`https://www.koreanair.com/`) 예약·발권 엔진. 쿠팡/네이버와 같은 WebView·쿠키 세션을 씁니다.
+  - `kal_status`: 로그인 여부, 회원명·스카이패스 번호(마스킹), 등급, 현재 URL
+  - `kal_search`: 편도/왕복 검색(일반 유상 / 보너스 마일리지) → 편명·출도착시각·공항·운임/마일리지·잔여석·매진
+  - `kal_mileage`: 보유/사용 가능 마일리지, 회원 등급, 소멸 예정 마일리지
+  - `kal_reservations`: 내 예약 목록(PNR·e-티켓 180-…·구간·일시·상태·발권 여부) / 비회원 조회(PNR+출발일+이름)
+  - `kal_book_prepare`: 항공편·운임 선택 → 탑승객(성명/생년월일/성별/연락처) → 좌석/부가서비스 → 결제 직전 스냅샷
+    (최종 금액, 운임/유류할증료/세금 내역, 마일리지 사용, 환불/변경 규정, 여정)
+  - `kal_issue`: 예약·발권.
+    - `confirm: true` 없으면 결제 버튼을 누르지 않고 `status: "needs_confirm"` + 최종 금액/구간 요약 반환
+    - `confirm: true` 이고 카드 입력칸·비밀번호칸·보안키패드·3DS iframe·간편인증 문구 등 사용자 직접 인증이
+      필요한 화면이면 `status: "awaiting_user_auth"` 로 핸드오프(앱 전면 WebView + 알림)
+    - 발권 완료 화면이면 `status: "ticketed"` + PNR·전자항공권 번호(180-XXXXXXXXXX)·구간·상태 반환
+  - `kal_navigate`: 대한항공 도메인 화면 이동(back/reload/home/login/mileage/reservations/booking)
+  - `kal_dom_snapshot`: 실기기 튜닝용 안전 스냅샷. 입력칸 value 는 민감 필드 전부 `***` 마스킹
+- `KalAuthHandoff.kt` (신규): `awaiting_user_auth` 핸드오프. 채널 `kal_auth`(IMPORTANCE_HIGH) 알림 +
+  `MainActivity.onNewIntent`(`EXTRA_KAL_AUTH`) 로 앱을 전면으로 열어 사용자가 직접 인증을 마치게 함.
+  발권 완료(`ticketed`)면 알림 해제.
+- `may-client/koreanair_bridge.py` (신규): `kal-status`·`kal-search`·`kal-mileage`·`kal-reservations`·
+  `kal-book-prepare`·`kal-issue`(`--confirm`)·`kal-navigate`·`kal-dom-snapshot`. `--legacy` 는 Apps Script
+  재배포 전 경로(`health`/`search`+site/`open`+site). 민감값 키는 클라이언트에서도 먼저 거부.
+- UI(`MainActivity.kt`, `activity_main.xml`, `strings.xml`): `대한항공 로그인`·`대한항공`·`대한항공 상태` 버튼과
+  상태줄(`tvKal`). 결제·인증 화면을 보는 동안은 WebView 유휴 절전을 막음(`kalKeepAwake`).
+- `BridgeState.kt`: `kalLogin`·`kalCookieCount`·`kalLoginCheckedAt`·`kalMemberNameMasked`·`kalSkypassMasked`·
+  `kalTier`·`kalPageUrl`·`kalPendingAuth`·`kalSnapshot()`. `snapshot()` 에 `koreanair` 추가.
+- `JobRunner.kt`: `isKalJob`(`kal_*` 또는 `site=koreanair`)·`runKalJob`(엔진 호출, 핸드오프 요청/해제)·
+  `health` 에 `koreanair`·`typeLabel`/`summarizeKal`.
+- `apps-script/Code.gs`: ALLOWED_TYPES 에 `kal_*` 8종, `KAL_TYPES`, `normalizeSite_`(site=koreanair),
+  `summarize_` 의 kal 요약, `health` 의 `sites.koreanair`·`koreanair_note`. **재배포 필요**.
+- `apps-script/tests/queue_test.py`: 대한항공 10검사 추가 → 39/39.
+
+### 안전 원칙
+
+- 카드번호·CVC·비밀번호·PIN 등 민감값은 파라미터로 받지 않고(거부: `sensitive_input_rejected`), 로그·큐·응답·
+  DOM 스냅샷에 평문으로 남기지 않습니다. 회원명·스카이패스 번호·탑승객 이름은 마스킹합니다.
+- `kal_issue` 의 결제 클릭은 `confirm: true` 이고 사용자 직접 인증이 필요 없는 화면일 때만 일어납니다.
+  결제 버튼을 누른 뒤 완료 화면을 확인하지 못하면 `ticketing_unconfirmed` + `payment_clicked: true` 로 보고하고
+  자동으로 다시 누르지 않습니다.
+
+### 검증
+
+- 대한항공 회귀: `python3 android-app/js-tests/run_koreanair_tests.py` → **199검사 통과 / 실패 0**
+  ([K1]~[K15] 목업 DOM JS 시험, [K16] 소스·UI·Code.gs·클라이언트·버전 연결 검사)
+- 쿠팡 회귀: `python3 android-app/js-tests/run_tests.py` → **535검사 통과 / 실패 0** (버전 검사만 2.13/22)
+- 네이버 회귀: `python3 android-app/js-tests/run_naver_tests.py` → **206검사 통과 / 실패 0**
+- Apps Script 큐: `python3 apps-script/tests/queue_test.py` → **39/39 통과**
+- 빌드: `/workspace/.android-build` 툴체인(JDK 17 / Platform 35 / Build-Tools 35.0.0 / Gradle 8.10.2),
+  `local-script.properties` 비운 상태로 `assembleRelease assembleDebug -x lintVitalRelease` → **BUILD SUCCESSFUL**
+  (v2.12 와 같은 방식; 빌드 뒤 원본 복원)
+- APK: `/workspace/downloads/coupang-bridge-v2.13.apk` (2,331,043B, md5 `8e91305b279136a60e5313fa0e890142`,
+  sha256 `fcd6a86353ba2c62d2be517b82562e5d272679fb4ebafd0d99d7672bc315a270`),
+  `apksigner verify` → `Verifies`(v2·v3 true), `aapt dump badging` → `versionCode='22' versionName='2.13'`,
+  인증서 SHA-256 `2d32567331866b6d72208178f015add12e05ac7d6a9797517e59cf55ebf13fa2`(v1.3~v2.12 와 동일 — 덮어쓰기 설치 가능)
+- 비밀값 미포함 확인: APK 안 dex·resources 에서 `script.google.com`·`coupang_8cdade`·`AKfycbxo`·`BRIDGE_TOKEN` **0건**
+- 디버그 APK: `/workspace/downloads/coupang-bridge-v2.13-debug.apk` (2,941,273B, md5 `3eba2f6e3c80a8e85a3487f215674a94`)
+
+### 실기기 전제
+
+대한항공 실제 DOM 셀렉터(검색 폼 입력칸 name/id, 항공편 카드 구조, 탑승객 입력칸, 결제 화면 금액 표기)는 아직
+실기기에서 실측하지 않았습니다. 각 파서는 여러 패턴을 함께 보며 실패 시 `diag`(버튼·입력칸·iframe 목록, 값 없음)를
+돌려줍니다. 첫 실기기 사용 때 `kal-dom-snapshot` 으로 화면 구조를 읽어 셀렉터를 맞추는 튜닝을 전제로 합니다.

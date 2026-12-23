@@ -46,6 +46,7 @@ class MainActivity : Activity() {
     private lateinit var tvPush: TextView
     private lateinit var tvScript: TextView
     private lateinit var tvNaver: TextView
+    private lateinit var tvKal: TextView
     private lateinit var tvLog: TextView
     private lateinit var tvUpdate: TextView
     private lateinit var btnUpdate: android.widget.Button
@@ -57,6 +58,8 @@ class MainActivity : Activity() {
     private val ui = Handler(Looper.getMainLooper())
     private var bindingSwitch = false
     private var updating = false
+    /** v2.13: 대한항공 결제·인증 화면을 보는 동안 WebView 유휴 절전을 막습니다. */
+    private var kalKeepAwake = false
 
     private val clock = SimpleDateFormat("HH:mm:ss", Locale.KOREA)
 
@@ -80,6 +83,7 @@ class MainActivity : Activity() {
         tvPush = findViewById(R.id.tvPush)
         tvScript = findViewById(R.id.tvScript)
         tvNaver = findViewById(R.id.tvNaver)
+        tvKal = findViewById(R.id.tvKal)
         tvLog = findViewById(R.id.tvLog)
         tvUpdate = findViewById(R.id.tvUpdate)
         btnUpdate = findViewById(R.id.btnUpdate)
@@ -108,18 +112,54 @@ class MainActivity : Activity() {
             NaverAuth.status()
             ui.post { refresh() }
         }
+        // v2.13: 대한항공 로그인 상태(마지막 확인값 + 쿠키 이름)를 표시합니다.
+        JobRunner.submit(this) {
+            KalAuth.status()
+            ui.post { refresh() }
+        }
+        // v2.13: 알림에서 대한항공 결제·인증 핸드오프로 열렸으면 해당 화면을 엽니다.
+        handleKalHandoff(intent)
+    }
+
+    /** v2.13: singleTask 런치모드에서 알림·핸드오프 인텐트로 다시 들어올 때 */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleKalHandoff(intent)
+    }
+
+    /** v2.13: awaiting_user_auth 핸드오프 — 대한항공 결제·인증 화면을 앱 전면 WebView 로 엽니다. */
+    private fun handleKalHandoff(intent: Intent?) {
+        if (intent == null || !intent.getBooleanExtra(KalAuthHandoff.EXTRA_KAL_AUTH, false)) return
+        val target = engine ?: return
+        val pending = BridgeState.kalPendingAuth
+        val url = pending?.optString("url").orEmpty().ifBlank { KoreanAirWebEngine.HOME_URL }
+        BridgeState.log("대한항공 결제·인증 화면을 엽니다: " + url)
+        KoreanAirWebEngine(target).loadHandoff(url)
+        kalKeepAwake = true
+        Toast.makeText(this, R.string.kal_handoff_opened, Toast.LENGTH_LONG).show()
+        refresh()
     }
 
     override fun onResume() {
         super.onResume()
         BridgeState.appVisible = true
         ui.post(ticker)
+        // v2.13: 대한항공 결제·인증 화면이 열려 있는 동안에는 유휴 절전(about:blank)으로 넘어가지 않게 합니다.
+        if (BridgeState.kalPendingAuth != null) {
+            engine?.beginWork("대한항공 결제·인증 화면")
+            kalKeepAwake = true
+        }
     }
 
     override fun onPause() {
         super.onPause()
         BridgeState.appVisible = false
         ui.removeCallbacks(ticker)
+        if (kalKeepAwake) {
+            engine?.endWork()
+            kalKeepAwake = false
+        }
     }
 
     override fun onDestroy() {
@@ -251,6 +291,47 @@ class MainActivity : Activity() {
                 val out = NaverAuth.status()
                 val message = out.optString("message").ifBlank { "네이버 상태 확인 완료" }
                 BridgeState.lastRequest = "네이버 상태: " + message
+                ui.post {
+                    Toast.makeText(this, message.take(160), Toast.LENGTH_LONG).show()
+                    refresh()
+                }
+            }
+            refresh()
+        }
+        // v2.13: 대한항공 로그인·홈·상태 (같은 WebView·쿠키를 그대로 씁니다)
+        findViewById<android.widget.Button>(R.id.btnKalLogin).setOnClickListener {
+            val target = engine
+            if (target == null) {
+                Toast.makeText(this, R.string.cookie_no_webview, Toast.LENGTH_SHORT).show()
+            } else {
+                BridgeState.log("대한항공 로그인 화면을 엽니다 (직접 로그인)")
+                KoreanAirWebEngine(target).loadLogin()
+                Toast.makeText(this, R.string.kal_login_started, Toast.LENGTH_LONG).show()
+                refresh()
+            }
+        }
+        findViewById<android.widget.Button>(R.id.btnKalHome).setOnClickListener {
+            val target = engine
+            if (target == null) {
+                Toast.makeText(this, R.string.cookie_no_webview, Toast.LENGTH_SHORT).show()
+            } else {
+                BridgeState.log("대한항공 홈 화면을 엽니다")
+                KoreanAirWebEngine(target).loadHome()
+            }
+        }
+        findViewById<android.widget.Button>(R.id.btnKalStatus).setOnClickListener {
+            BridgeState.log("대한항공 로그인·회원 상태 확인 시작")
+            JobRunner.submit(this) {
+                val host = WebViewHost.ensureEngine(this)
+                val out = if (host == null) {
+                    val o = org.json.JSONObject()
+                    o.put("message", "WebView 를 만들지 못했습니다")
+                    o
+                } else {
+                    KoreanAirWebEngine(host).status(25_000L)
+                }
+                val message = out.optString("message").ifBlank { "대한항공 상태 확인 완료" }
+                BridgeState.lastRequest = "대한항공 상태: " + message
                 ui.post {
                     Toast.makeText(this, message.take(160), Toast.LENGTH_LONG).show()
                     refresh()
@@ -425,6 +506,18 @@ class MainActivity : Activity() {
             null -> getString(R.string.naver_status_unknown)
         }
         tvNaver.setTextColor(getColor(if (BridgeState.naverLogin == true) R.color.ok else R.color.text_secondary))
+
+        // v2.13: 대한항공 로그인·회원 상태
+        tvKal.text = when (BridgeState.kalLogin) {
+            true -> getString(
+                R.string.kal_status_logged_in,
+                BridgeState.kalMemberNameMasked ?: "회원",
+                BridgeState.kalSkypassMasked ?: "—"
+            )
+            false -> getString(R.string.kal_status_logged_out)
+            null -> getString(R.string.kal_status_unknown)
+        }
+        tvKal.setTextColor(getColor(if (BridgeState.kalLogin == true) R.color.ok else R.color.text_secondary))
 
         if (running) {
             val ip = Net.primaryTailscale()

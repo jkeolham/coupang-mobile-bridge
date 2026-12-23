@@ -824,7 +824,7 @@ def test_sources():
           ['naver_search', 'naver_product', 'naver_cart_add', 'naver_login_status']))
     check('Code.gs: site=naver 정규화', 'normalizeSite_' in gs and "params.site = site" in gs)
     check('Code.gs: 요약에 site', 'site: site' in gs or 'site: \'naver\'' in gs)
-    check('Code.gs: health 에 sites', 'sites: { coupang: true, naver: true }' in gs)
+    check('Code.gs: health 에 sites', 'sites: { coupang: true, naver: true, koreanair: true }' in gs)
 
     act = read(MAINACT)
     check('MainActivity: 네이버 로그인 버튼', 'btnNaverLogin' in act and 'loadLogin()' in act)
@@ -843,8 +843,8 @@ def test_sources():
     check('BridgeState: naver 상태', 'naverLogin' in state and 'naverSnapshot' in state)
 
     gradle = read(GRADLE)
-    check('versionName 2.12', 'versionName = "2.12"' in gradle)
-    check('versionCode 21', 'versionCode = 21' in gradle)
+    check('versionName 2.13', 'versionName = "2.13"' in gradle)
+    check('versionCode 22', 'versionCode = 22' in gradle)
 
     naver = read(NAVER_KT)
     check('v2.6: about:blank 로 직전 화면 비우기', 'webView().loadUrl("about:blank")' in naver)

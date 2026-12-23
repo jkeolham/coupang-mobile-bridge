@@ -214,6 +214,57 @@ def main():
     check("health 에 네이버 type·site 안내",
           "naver_search" in (r.get("allowed_types") or []) and r.get("sites", {}).get("naver") is True, r)
 
+    # v2.13 대한항공: kal_* type 적재·site 정규화·요약·health 안내
+    r = post(action="enqueue", token=token, type="kal_book_prepare",
+             params={"passengers": [{"last_name": "HAM", "first_name": "GILDONG"}]})
+    check("kal_book_prepare 적재", r.get("status") == "QUEUED" and r.get("job_id"), r)
+    kal_job = r.get("job_id")
+    r = get(action="poll", token=token)
+    check("kal_* 는 site=koreanair 로 정규화된다",
+          r.get("job", {}).get("type") == "kal_book_prepare" and r["job"]["params"].get("site") == "koreanair", r)
+    r = post(action="complete", token=token, job_id=kal_job, ok=True,
+             result={"ok": True, "type": "kal_book_prepare", "site": "koreanair", "status": "payment_ready",
+                     "final_amount": 1289000, "currency": "KRW", "awaiting_confirm": True})
+    check("kal_book_prepare 결과 보고", r.get("status") == "done", r)
+    r = get(action="recent", token=token, limit=5)
+    kal_sum = [j for j in r.get("jobs", []) if j.get("job_id") == kal_job]
+    check("recent 요약에 site=koreanair", bool(kal_sum) and kal_sum[0]["summary"].get("site") == "koreanair", kal_sum)
+
+    r = post(action="enqueue", token=token, type="kal_issue",
+             params={"confirm": False, "flight_no": "KE703"})
+    check("kal_issue 적재", r.get("status") == "QUEUED", r)
+    kal_issue = r.get("job_id")
+    get(action="poll", token=token)
+    r = post(action="complete", token=token, job_id=kal_issue, ok=True,
+             result={"ok": True, "type": "kal_issue", "site": "koreanair", "status": "needs_confirm",
+                     "final_amount": 1289000, "payment_clicked": False})
+    r = get(action="recent", token=token, limit=5)
+    kal_sum = [j for j in r.get("jobs", []) if j.get("job_id") == kal_issue]
+    check("kal_issue 요약에 status·payment_clicked",
+          bool(kal_sum) and kal_sum[0]["summary"].get("status") == "needs_confirm"
+          and kal_sum[0]["summary"].get("payment_clicked") is False, kal_sum)
+
+    r = get(action="health", token=token)
+    check("health 에 대한항공 type·site 안내",
+          "kal_issue" in (r.get("allowed_types") or []) and r.get("sites", {}).get("koreanair") is True, r)
+
+    # 재배포 전 우회: 기존 type(search) + params.site="koreanair"
+    r = post(action="enqueue", token=token, type="search",
+             params={"origin": "ICN", "destination": "NRT", "depart_date": "2026-12-30", "site": "koreanair"})
+    check("search + site=koreanair 적재(재배포 전 경로)", r.get("status") == "QUEUED", r)
+    kal_legacy = r.get("job_id")
+    r = get(action="poll", token=token)
+    check("poll 이 search + site=koreanair 를 그대로 전달",
+          r.get("job", {}).get("type") == "search" and r["job"]["params"].get("site") == "koreanair", r)
+    post(action="complete", token=token, job_id=kal_legacy, ok=True,
+         result={"ok": True, "type": "kal_search", "site": "koreanair", "origin": "ICN", "destination": "NRT",
+                 "depart_date": "2026-12-30", "mode": "paid", "count": 2, "flights": [{"flight_no": "KE703"}]})
+    r = get(action="recent", token=token, limit=5)
+    legacy_kal = [j for j in r.get("jobs", []) if j.get("job_id") == kal_legacy]
+    check("기존 type 이라도 결과가 kal_search 면 요약에 site=koreanair",
+          bool(legacy_kal) and legacy_kal[0]["summary"].get("site") == "koreanair"
+          and legacy_kal[0]["summary"].get("first") == "KE703", legacy_kal)
+
     print("\n결과: %d/%d 통과" % (total_checks[0] - len(failures), total_checks[0]))
     return 1 if failures else 0
 

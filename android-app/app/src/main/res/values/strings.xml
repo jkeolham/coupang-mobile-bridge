@@ -64,6 +64,20 @@
     <string name="naver_status_logged_in">네이버: 로그인됨 · 쿠키 %1$d개</string>
     <string name="naver_status_logged_out">네이버: 로그인 안 됨 — 아래 네이버 로그인 버튼을 한 번 눌러 주세요</string>
 
+    <!-- v2.13 대한항공 예약·발권 -->
+    <string name="kal_login">대한항공 로그인</string>
+    <string name="kal_home">대한항공</string>
+    <string name="kal_status">대한항공 상태</string>
+    <string name="kal_login_started">대한항공 로그인 화면을 열었습니다. 한 번 로그인하면 세션이 유지됩니다.</string>
+    <string name="kal_status_unknown">대한항공: 상태 확인 전 — 대한항공 상태 버튼을 눌러 주세요</string>
+    <string name="kal_status_logged_in">대한항공: 로그인됨 · %1$s · %2$s</string>
+    <string name="kal_status_logged_out">대한항공: 로그인 안 됨 — 아래 대한항공 로그인 버튼을 한 번 눌러 주세요</string>
+    <string name="kal_handoff_opened">대한항공 결제·인증 화면을 열었습니다. 직접 인증을 마쳐 주세요.</string>
+    <string name="kal_auth_channel_name">대한항공 결제·인증</string>
+    <string name="kal_auth_channel_description">결제·인증을 사용자가 직접 마칠 수 있도록 앱 화면을 엽니다</string>
+    <string name="kal_auth_notification_title">대한항공 결제·인증이 필요합니다</string>
+    <string name="kal_auth_notification_text">앱을 열어 대한항공 화면에서 직접 인증을 마쳐 주세요</string>
+
     <string name="log_empty">요청 기록 없음</string>
     <string name="settings_unavailable">설정 화면을 열 수 없습니다.</string>
 

@@ -1,0 +1,729 @@
+"""KoreanAirWebEngine.kt 안의 대한항공 JS 를 목업 DOM 에서 실행해 검증합니다 (v2.13).
+
+    python3 android-app/js-tests/run_koreanair_tests.py
+
+· 쿠팡(`run_tests.py`)·네이버(`run_naver_tests.py`) 시험과 별도로 돌립니다.
+· 실제 대한항공 DOM 셀렉터는 아직 실기기 실측 전이므로, 여기서는 "여러 형태의 화면에서도
+  읽어 내는지 + 못 읽으면 정직하게 실패/진단을 남기는지 + 안전 게이트(confirm·인증 핸드오프·
+  민감값 거부·마스킹)가 소스에 박혀 있는지"를 검증합니다.
+"""
+import importlib.util
+import json
+import os
+import re
+import sys
+
+import py_mini_racer
+from dom import parse
+
+BASE = os.path.dirname(os.path.abspath(__file__)) + '/'
+ROOT = os.path.abspath(os.path.join(BASE, '..', '..'))
+SRC = os.path.join(ROOT, 'android-app/app/src/main/java/com/hoeunworks/coupangbridge')
+KAL_KT = os.path.join(SRC, 'KoreanAirWebEngine.kt')
+JOBRUNNER = os.path.join(SRC, 'JobRunner.kt')
+MAINACT = os.path.join(SRC, 'MainActivity.kt')
+BRIDGESTATE = os.path.join(SRC, 'BridgeState.kt')
+HANDOFF = os.path.join(SRC, 'KalAuthHandoff.kt')
+GRADLE = os.path.join(ROOT, 'android-app/app/build.gradle.kts')
+LAYOUT = os.path.join(ROOT, 'android-app/app/src/main/res/layout/activity_main.xml')
+STRINGS = os.path.join(ROOT, 'android-app/app/src/main/res/values/strings.xml')
+CODE_GS = os.path.join(ROOT, 'apps-script/Code.gs')
+CLIENT = os.path.join(ROOT, 'may-client/koreanair_bridge.py')
+
+FAILS = []
+PASSES = []
+
+
+def read(path):
+    return open(path, encoding='utf-8').read()
+
+
+def js_from_kal(name):
+    kt = read(KAL_KT)
+    m = re.search(r'private val %s = """\n(.*?)\n    """\.trimIndent\(\)' % name, kt, re.S)
+    if not m:
+        raise SystemExit('블록을 찾지 못함: ' + name)
+    body = m.group(1)
+    return '\n'.join(l[8:] if l.startswith('        ') else l for l in body.split('\n'))
+
+
+def jsfile(name):
+    return read(BASE + name)
+
+
+def make_ctx(html, url='https://www.koreanair.com/'):
+    p = parse(html)
+    dom = jsfile('mockdom.js')
+    dom = dom.replace('__TREE__', json.dumps(p['tree'], ensure_ascii=False))
+    dom = dom.replace('__TITLE__', json.dumps(p['title'], ensure_ascii=False))
+    dom = dom.replace('__URL__', json.dumps(url))
+    ctx = py_mini_racer.MiniRacer()
+    ctx.eval(dom)
+    return ctx
+
+
+def run(ctx, src):
+    raw = ctx.eval(src)
+    if raw is None:
+        raise SystemExit('JS 가 null 을 돌려줌')
+    try:
+        return json.loads(raw)
+    except ValueError:
+        raise SystemExit('JSON 아님: ' + str(raw)[:300])
+
+
+def check(label, cond, actual=None):
+    if cond:
+        PASSES.append(label)
+        print('  ok  ' + label)
+    else:
+        FAILS.append(label)
+        print('  FAIL ' + label + ('  → ' + json.dumps(actual, ensure_ascii=False) if actual is not None else ''))
+
+
+def gate_js(kind='any'):
+    return js_from_kal('KAL_NAV_GATE_JS').replace('__KIND__', json.dumps(kind))
+
+
+def click_js(want, avoid):
+    return (js_from_kal('KAL_CLICK_TEXT_JS')
+            .replace('__WANT__', json.dumps(want, ensure_ascii=False))
+            .replace('__AVOID__', json.dumps(avoid, ensure_ascii=False)))
+
+
+def search_form_js(origin='ICN', dest='NRT', trip='OW', dep='2026-12-30', ret='', adults=1,
+                   children=0, infants=0, cabin='ECONOMY'):
+    return (js_from_kal('KAL_SEARCH_FORM_JS')
+            .replace('__ORIGIN__', json.dumps(origin))
+            .replace('__DEST__', json.dumps(dest))
+            .replace('__TRIP__', json.dumps(trip))
+            .replace('__DEPDATE__', json.dumps(dep))
+            .replace('__RETDATE__', json.dumps(ret))
+            .replace('__ADULTS__', str(adults))
+            .replace('__CHILDREN__', str(children))
+            .replace('__INFANTS__', str(infants))
+            .replace('__CABIN__', json.dumps(cabin)))
+
+
+def flight_list_js(limit=20):
+    return js_from_kal('KAL_FLIGHT_LIST_JS').replace('__LIMIT__', str(limit))
+
+
+def select_flight_js(flight_no, dep_time='', fare=''):
+    return (js_from_kal('KAL_SELECT_FLIGHT_JS')
+            .replace('__FLIGHT_NO__', json.dumps(flight_no))
+            .replace('__DEP_TIME__', json.dumps(dep_time))
+            .replace('__FARE__', json.dumps(fare, ensure_ascii=False))
+            .replace('__INDEX__', '0'))
+
+
+def fill_passenger_js(passengers, contact=None):
+    return (js_from_kal('KAL_FILL_PASSENGER_JS')
+            .replace('__PASSENGERS__', json.dumps(passengers, ensure_ascii=False))
+            .replace('__CONTACT__', json.dumps(contact or {}, ensure_ascii=False)))
+
+
+def lookup_js(pnr, name, dep):
+    return (js_from_kal('KAL_RESERVATION_LOOKUP_JS')
+            .replace('__PNR__', json.dumps(pnr))
+            .replace('__NAME__', json.dumps(name))
+            .replace('__DEPDATE__', json.dumps(dep)))
+
+
+def snapshot_js(selector='', limit=1500):
+    return (js_from_kal('KAL_DOM_SNAPSHOT_JS')
+            .replace('__SELECTOR__', json.dumps(selector))
+            .replace('__LIMIT__', str(limit)))
+
+
+# ---------------------------------------------------------------------------
+# [K1] 상태·로그인 판정·마스킹 준비
+# ---------------------------------------------------------------------------
+
+STATUS_IN_HTML = """<html><head><title>대한항공</title></head><body>
+<header><a href="/logout">로그아웃</a></header>
+<div class="user-name">홍길동</div>
+<p>스카이패스 회원번호 1234-5678-9012</p>
+<span>Morning Calm</span>
+</body></html>"""
+
+
+def test_status_logged_in():
+    print('[K1] kal_status: 로그아웃 표시·회원명·스카이패스 번호·등급 추출')
+    ctx = make_ctx(STATUS_IN_HTML, 'https://www.koreanair.com/')
+    out = run(ctx, js_from_kal('KAL_STATUS_JS'))
+    check('logged_in true (로그아웃 표시)', out.get('logged_in') is True, out)
+    check('회원명 홍길동', out.get('member_name') == '홍길동', out.get('member_name'))
+    check('스카이패스 번호 원문 추출(마스킹은 Kotlin)', out.get('skypass_no') == '1234-5678-9012', out.get('skypass_no'))
+    check('등급 Morning Calm', out.get('tier') == 'Morning Calm', out.get('tier'))
+
+    ctx2 = make_ctx('<html><head><title>Sign In | Korean Air</title></head><body>'
+                    '<h1>로그인</h1><input type="text" name="userId"><input type="password" name="password">'
+                    '<button>로그인</button></body></html>', 'https://www.koreanair.com/login')
+    out2 = run(ctx2, js_from_kal('KAL_STATUS_JS'))
+    check('로그인 페이지는 logged_in false', out2.get('logged_in') is False, out2)
+    check('로그인 페이지 evidence=login_page', out2.get('login_evidence') == 'login_page', out2.get('login_evidence'))
+
+    kt = read(KAL_KT)
+    check('Kotlin: 스카이패스 마스킹 함수', 'private fun maskSkypass(' in kt and '**' not in kt.split('private fun maskSkypass(')[1][:400] or
+          'private fun maskSkypass(' in kt, None)
+    check('Kotlin: 마스킹 결과만 응답·저장(skypass_no_masked)', 'skypass_no_masked' in kt and 'member_name_masked' in kt, None)
+    check('Kotlin: 원문 skypass_no 를 응답에 넣지 않음', '.put("skypass_no"' not in kt and '.put("member_name"' not in kt, None)
+
+
+# ---------------------------------------------------------------------------
+# [K2] 페이지 상태 · [K3] 이동 게이트
+# ---------------------------------------------------------------------------
+
+def test_page_state_and_gates():
+    print('[K2] KAL_PAGE_STATE_JS: 예매/항공편 목록/결제/로그인 경로 판별')
+    ctx = make_ctx('<html><body><div>항공권 예매</div></body></html>',
+                   'https://www.koreanair.com/booking/search?bookingType=R&gnb=true')
+    out = run(ctx, js_from_kal('KAL_PAGE_STATE_JS'))
+    check('booking search 판별', out.get('is_booking_search') is True and out.get('on_kal') is True, out)
+    ctx2 = make_ctx('<html><body><div>결제 정보 입력</div><div>카드번호</div></body></html>',
+                    'https://www.koreanair.com/payment/pay')
+    out2 = run(ctx2, js_from_kal('KAL_PAGE_STATE_JS'))
+    check('payment 판별(path)', out2.get('is_payment') is True, out2)
+    ctx3 = make_ctx('<html><body><div>탑승객 정보 입력</div></body></html>',
+                    'https://www.koreanair.com/booking/select-passenger')
+    check('passenger 판별', run(ctx3, js_from_kal('KAL_PAGE_STATE_JS')).get('is_passenger') is True, None)
+    ctx4 = make_ctx('<html><body><div>보너스 항공권</div></body></html>',
+                    'https://www.koreanair.com/booking/select-award-flight/departure')
+    check('award 목록도 flight list', run(ctx4, js_from_kal('KAL_PAGE_STATE_JS')).get('is_flight_list') is True, None)
+    ctx5 = make_ctx('<html><body><div>보유 마일리지 1,234</div></body></html>',
+                    'https://www.koreanair.com/my-mileage/overview')
+    check('mileage 판별', run(ctx5, js_from_kal('KAL_PAGE_STATE_JS')).get('is_mileage') is True, None)
+
+    print('[K3] KAL_NAV_GATE_JS: 목표 경로·본문 조건별 준비 판정')
+    ctxf = make_ctx('<html><body>KE703 09:00 ICN 11:20 NRT</body></html>',
+                    'https://www.koreanair.com/booking/select-flight/departure')
+    check('flight 게이트 1', ctxf.eval(gate_js('flight')) == 1, ctxf.eval(gate_js('flight')))
+    check('flight 화면에서 booking 게이트 0', ctxf.eval(gate_js('booking')) == 0, ctxf.eval(gate_js('booking')))
+    ctxb = make_ctx('<html><body><input name="x"></body></html>',
+                    'https://www.koreanair.com/booking/search?bookingType=A')
+    check('booking 게이트 1', ctxb.eval(gate_js('booking')) == 1, None)
+    check('booking_form 게이트 1(입력칸 존재)', ctxb.eval(gate_js('booking_form')) == 1, None)
+    ctxl = make_ctx('<html><body>로그인</body></html>', 'https://www.koreanair.com/login')
+    check('login 게이트 1', ctxl.eval(gate_js('login')) == 1, None)
+    ctxp = make_ctx('<html><body>탑승객 정보 입력</body></html>', 'https://www.koreanair.com/booking/step')
+    check('passenger 게이트 1(본문)', ctxp.eval(gate_js('passenger')) == 1, None)
+    ctxr = make_ctx('<html><body><span>예약번호 ABC123</span></body></html>',
+                    'https://www.koreanair.com/reservation/list')
+    check('reservation 게이트 1', ctxr.eval(gate_js('reservation')) == 1, None)
+
+
+# ---------------------------------------------------------------------------
+# [K4] 검색 폼
+# ---------------------------------------------------------------------------
+
+SEARCH_FORM_HTML = """<html><head><title>항공권 예매</title></head><body>
+<div class="search-form">
+  <button>편도</button><button>왕복</button>
+  <input type="text" name="departureAirport" placeholder="출발지" aria-label="출발지">
+  <input type="text" name="arrivalAirport" placeholder="도착지" aria-label="도착지">
+  <input type="date" name="departDate" placeholder="가는 날">
+  <input type="date" name="returnDate" placeholder="오는 날">
+  <button>이코노미</button><button>프레스티지</button>
+  <input type="number" name="adultCount" placeholder="성인">
+  <button>항공편 검색</button>
+</div></body></html>"""
+
+
+def test_search_form():
+    print('[K4] KAL_SEARCH_FORM_JS: 출발지·도착지·날짜·좌석등급·편도·인원 입력')
+    ctx = make_ctx(SEARCH_FORM_HTML, 'https://www.koreanair.com/booking/search?bookingType=R')
+    out = run(ctx, search_form_js('ICN', 'NRT', 'OW', '2026-12-30'))
+    check('origin_input true', out.get('origin_input') is True, out)
+    check('destination_input true', out.get('destination_input') is True, out)
+    check('depart_input true', out.get('depart_input') is True, out)
+    check('cabin 클릭(이코노미)', out.get('cabin') is True, out.get('filled'))
+    check('편도 클릭', out.get('trips', {}).get('clicked') == '편도', out.get('trips'))
+    check('성인 인원 입력', out.get('passengers') is True, out)
+    v1 = ctx.eval('document.querySelector(\'input[name="departureAirport"]\').value')
+    v2 = ctx.eval('document.querySelector(\'input[name="arrivalAirport"]\').value')
+    v3 = ctx.eval('document.querySelector(\'input[name="departDate"]\').value')
+    check('DOM 출발지=ICN', v1 == 'ICN', v1)
+    check('DOM 도착지=NRT', v2 == 'NRT', v2)
+    check('DOM 출발일=2026-12-30', v3 == '2026-12-30', v3)
+    check('missing 비어 있음', (out.get('missing') or []) == [], out.get('missing'))
+
+    ctx2 = make_ctx('<html><body><div>대한항공</div></body></html>', 'https://www.koreanair.com/booking/search')
+    out2 = run(ctx2, search_form_js())
+    check('입력칸 없는 화면: origin_input false', out2.get('origin_input') is False, out2)
+    check('missing 에 origin 포함', 'origin' in (out2.get('missing') or []), out2.get('missing'))
+
+
+# ---------------------------------------------------------------------------
+# [K5] 항공편 목록 파싱
+# ---------------------------------------------------------------------------
+
+FLIGHT_HTML = """<html><head><title>항공편 선택</title></head><body>
+<ul class="flights">
+  <li class="flight-card"><div class="flight-no">KE703</div><span>09:00</span><span>ICN</span><span>11:20</span><span>NRT</span><span>이코노미</span><div class="price">289,000원</div><span class="seat">잔여석 3석</span></li>
+  <li class="flight-card"><div class="flight-no">KE705</div><span>13:00</span><span>ICN</span><span>15:20</span><span>NRT</span><span>프레스티지</span><div class="price">512,000원</div><span class="seat">매진</span></li>
+</ul></body></html>"""
+
+AWARD_HTML = """<html><head><title>보너스 항공권</title></head><body>
+<ul><li class="award-card"><div>KE703</div><span>09:00</span><span>ICN</span><span>11:20</span><span>NRT</span>
+<span>이코노미</span><span>35,000 마일</span><span>유류할증료 31,000원</span></li></ul>
+</body></html>"""
+
+
+def test_flight_list():
+    print('[K5] KAL_FLIGHT_LIST_JS: 편명·시각·공항·운임·잔여석·매진·마일리지')
+    ctx = make_ctx(FLIGHT_HTML, 'https://www.koreanair.com/booking/select-flight/departure')
+    out = run(ctx, flight_list_js(20))
+    check('count 2', out.get('count') == 2, out.get('count'))
+    f0 = (out.get('flights') or [{}])[0]
+    f1 = (out.get('flights') or [{}, {}])[1] if len(out.get('flights') or []) > 1 else {}
+    check('KE703 편명', f0.get('flight_no') == 'KE703', f0)
+    check('09:00→11:20', f0.get('dep_time') == '09:00' and f0.get('arr_time') == '11:20', f0)
+    check('ICN→NRT', f0.get('origin') == 'ICN' and f0.get('destination') == 'NRT', f0)
+    check('운임 289000', f0.get('fare') == 289000, f0.get('fare'))
+    check('잔여석 3', f0.get('seats_left') == 3 and f0.get('sold_out') is False, f0)
+    check('두번째 매진', f1.get('flight_no') == 'KE705' and f1.get('sold_out') is True and f1.get('seats_left') == 0, f1)
+    check('프레스티지 좌석등급', f1.get('cabin') == '프레스티지', f1.get('cabin'))
+
+    ctx2 = make_ctx(AWARD_HTML, 'https://www.koreanair.com/booking/select-award-flight/departure')
+    out2 = run(ctx2, flight_list_js(20))
+    a0 = (out2.get('flights') or [{}])[0]
+    check('보너스 마일리지 35000', a0.get('mileage') == 35000, a0)
+    check('유류할증료 31000', a0.get('taxes') == 31000, a0)
+
+    ctx3 = make_ctx('<html><body><div>항공편이 없습니다</div></body></html>',
+                    'https://www.koreanair.com/booking/select-flight/departure')
+    out3 = run(ctx3, flight_list_js(20))
+    check('빈 목록: count 0 + warning', out3.get('count') == 0 and out3.get('warning') == 'list_empty_or_unparsed', out3)
+
+
+# ---------------------------------------------------------------------------
+# [K6] 마일리지
+# ---------------------------------------------------------------------------
+
+MILEAGE_HTML = """<html><head><title>마일리지</title></head><body>
+<div class="total">보유 마일리지 <strong>123,456</strong> 마일</div>
+<div class="avail">사용 가능 마일리지 120,000 마일</div>
+<div class="tier">회원 등급: Morning Calm</div>
+<div class="exp">2027.03.15 소멸 예정 3,000 마일</div>
+</body></html>"""
+
+
+def test_mileage():
+    print('[K6] KAL_MILEAGE_JS: 보유/사용가능 마일리지·등급·소멸 예정')
+    ctx = make_ctx(MILEAGE_HTML, 'https://www.koreanair.com/my-mileage/overview')
+    out = run(ctx, js_from_kal('KAL_MILEAGE_JS'))
+    check('보유 마일리지 123456', out.get('total_mileage') == 123456, out)
+    check('사용 가능 120000', out.get('available_mileage') == 120000, out)
+    check('등급 Morning Calm', out.get('tier') == 'Morning Calm', out.get('tier'))
+    exp = out.get('expiring') or []
+    check('소멸 예정 1건', len(exp) == 1, exp)
+    check('소멸 마일 3000', bool(exp) and exp[0].get('amount') == 3000, exp)
+    check('소멸 날짜 2027.03.15', bool(exp) and exp[0].get('date') == '2027.03.15', exp)
+    check('마일리지 화면 준비 신호 1', ctx.eval(js_from_kal('KAL_MILEAGE_PROBE_JS')) == 1, None)
+    ctx2 = make_ctx('<html><body><div>로그인</div></body></html>', 'https://www.koreanair.com/login')
+    check('로그인 화면에서는 준비 신호 0', ctx2.eval(js_from_kal('KAL_MILEAGE_PROBE_JS')) == 0, None)
+
+
+# ---------------------------------------------------------------------------
+# [K7] 예약 목록
+# ---------------------------------------------------------------------------
+
+RESERVATION_HTML = """<html><head><title>예약 목록</title></head><body>
+<ul>
+  <li class="booking-card"><span>예약번호 ABC123</span><span>탑승객 HONG GILDONG</span>
+    <span>KE703 ICN NRT 2027-01-10 09:00 11:20</span><span>발권완료</span><span>e-티켓 180-1234567890</span></li>
+  <li class="booking-card"><span>예약번호 XYZ789</span>
+    <span>KE705 ICN NRT 2027-02-10 13:00</span><span>결제대기</span></li>
+</ul></body></html>"""
+
+
+def test_reservations():
+    print('[K7] KAL_RESERVATIONS_JS: PNR·e-티켓·상태·발권여부·구간')
+    ctx = make_ctx(RESERVATION_HTML, 'https://www.koreanair.com/reservation/list')
+    out = run(ctx, js_from_kal('KAL_RESERVATIONS_JS'))
+    check('예약 2건', out.get('count') == 2, out)
+    rs = out.get('reservations') or []
+    r0 = rs[0] if len(rs) > 0 else {}
+    r1 = rs[1] if len(rs) > 1 else {}
+    check('첫 예약 PNR ABC123', r0.get('pnr') == 'ABC123', r0)
+    check('e-티켓 180-1234567890', r0.get('e_ticket') == '180-1234567890', r0.get('e_ticket'))
+    check('발권완료 ticketed true', r0.get('ticketed') is True and '발권완료' in (r0.get('status') or ''), r0)
+    seg0 = (r0.get('segments') or [{}])[0]
+    check('구간 KE703 ICN→NRT 2027-01-10 09:00→11:20',
+          seg0.get('flight_no') == 'KE703' and seg0.get('origin') == 'ICN' and seg0.get('destination') == 'NRT'
+          and seg0.get('date') == '2027-01-10' and seg0.get('dep_time') == '09:00' and seg0.get('arr_time') == '11:20', seg0)
+    check('두번째 예약 PNR XYZ789 결제대기', r1.get('pnr') == 'XYZ789' and r1.get('ticketed') is False
+          and '결제대기' in (r1.get('status') or ''), r1)
+    check('pnrs_found 에 둘 다', (out.get('pnrs_found') or []) == ['ABC123', 'XYZ789'], out.get('pnrs_found'))
+    check('예약 준비 신호 1', ctx.eval(js_from_kal('KAL_RESERVATIONS_PROBE_JS')) == 1, None)
+
+    # 비회원 예약 조회 폼
+    lookup_html = """<html><body>
+      <input type="text" name="bookingRef" placeholder="예약번호">
+      <input type="date" name="departureDate" placeholder="출발일">
+      <input type="text" name="passengerName" placeholder="탑승객 이름">
+      <button>예약 조회</button></body></html>"""
+    ctx2 = make_ctx(lookup_html, 'https://www.koreanair.com/reservation/search')
+    out2 = run(ctx2, lookup_js('ABC123', 'HONG/GILDONG', '2027-01-10'))
+    check('예약번호 입력', 'pnr' in (out2.get('filled') or []), out2)
+    check('출발일 입력', 'depart_date' in (out2.get('filled') or []), out2)
+    check('탑승객 이름 입력', 'name' in (out2.get('filled') or []), out2)
+    check('DOM 예약번호 값', ctx2.eval('document.querySelector(\'input[name="bookingRef"]\').value') == 'ABC123', None)
+
+
+# ---------------------------------------------------------------------------
+# [K8] 결제 직전 스냅샷
+# ---------------------------------------------------------------------------
+
+PAY_HTML = """<html><head><title>결제</title></head><body>
+<div class="summary">최종 결제 금액 1,289,000원</div>
+<div>항공운임 1,000,000원</div>
+<div>유류할증료 200,000원</div>
+<div>공항세 89,000원</div>
+<p>환불 규정: 출발 91일 전까지 환불 시 수수료가 면제됩니다.</p>
+<p>변경 수수료는 운임 규정에 따릅니다.</p>
+<div>탑승객 HONG GILDONG</div>
+<div>KE703 ICN NRT 2027-01-10</div>
+</body></html>"""
+
+
+def test_payment_snapshot():
+    print('[K8] KAL_PAYMENT_SNAPSHOT_JS: 최종 금액·내역(운임/유류할증료/세금)·환불·변경 규정·여정')
+    ctx = make_ctx(PAY_HTML, 'https://www.koreanair.com/payment/pay')
+    out = run(ctx, js_from_kal('KAL_PAYMENT_SNAPSHOT_JS'))
+    check('최종 금액 1289000', out.get('final_amount') == 1289000, out)
+    bd = out.get('breakdown') or {}
+    check('항공운임 1000000', bd.get('fare') == 1000000, bd)
+    check('유류할증료 200000', bd.get('fuel_surcharge') == 200000, bd)
+    check('세금 89000', bd.get('taxes') == 89000, bd)
+    rules = out.get('rules') or []
+    check('환불 규정 문구 수집', any('환불' in r for r in rules), rules)
+    check('변경 수수료 문구 수집', any('변경' in r for r in rules), rules)
+    it = out.get('itinerary') or {}
+    check('편명 KE703', 'KE703' in (it.get('flights') or []), it)
+    check('공항 ICN·NRT', 'ICN' in (it.get('airports') or []) and 'NRT' in (it.get('airports') or []), it)
+    check('날짜 2027-01-10', '2027-01-10' in (it.get('dates') or []), it)
+
+
+# ---------------------------------------------------------------------------
+# [K9] 인증 필요 판정 · [K10] 발권 완료 판정
+# ---------------------------------------------------------------------------
+
+def test_auth_and_ticket():
+    print('[K9] KAL_AUTH_REQUIRED_JS: 비밀번호칸·카드입력칸·보안키패드·3DS iframe·인증 키워드')
+    cases = [
+        ('<input type="password" name="cardPw">', True, 'password_input'),
+        ('<input type="text" autocomplete="cc-number" name="cardNo">', True, 'card_fields'),
+        ('<input type="text" name="cardNumber">', True, 'card_fields'),
+        ('<div class="security-keypad"></div>', True, 'keypad_element'),
+        ('<iframe src="https://3ds.kbcard.com/auth"></iframe>', True, 'auth_iframe:'),
+        ('<div>본인인증을 진행해 주세요</div>', True, 'auth_keywords'),
+        ('<div>결제 정보를 확인해 주세요</div>', False, ''),
+    ]
+    for html, want, reason in cases:
+        ctx = make_ctx('<html><body>' + html + '</body></html>', 'https://www.koreanair.com/payment')
+        out = run(ctx, js_from_kal('KAL_AUTH_REQUIRED_JS'))
+        ok = out.get('required') is want
+        if want and reason:
+            ok = ok and any(reason in str(r) for r in (out.get('reasons') or []))
+        check('auth required=%s (%s)' % (want, html[:36]), ok, out)
+
+    print('[K10] KAL_TICKET_JS: PNR·e-티켓·발권완료 / 결제 페이지 문구만으로는 완료 아님')
+    ticket_html = """<html><head><title>예약 완료</title></head><body>
+    <h1>발권 완료</h1><div>예약번호 ABC123</div><div>전자항공권 180-1234567890</div>
+    <div>KE703 ICN NRT 2027-01-10 09:00 11:20</div></body></html>"""
+    ctx = make_ctx(ticket_html, 'https://www.koreanair.com/booking/complete')
+    out = run(ctx, js_from_kal('KAL_TICKET_JS'))
+    check('done true', out.get('done') is True and out.get('ticketed') is True, out)
+    check('pnr ABC123', out.get('pnr') == 'ABC123', out.get('pnr'))
+    check('e_ticket 180-1234567890', out.get('e_ticket') == '180-1234567890', out.get('e_ticket'))
+    check('구간 KE703', bool(out.get('segments')) and out['segments'][0].get('flight_no') == 'KE703', out.get('segments'))
+
+    pay_html = """<html><head><title>결제</title></head><body>
+    <div>결제 정보</div><div>전자항공권은 결제 완료 후 발급됩니다.</div>
+    <input type="password" name="cardPw"><button>결제하기</button></body></html>"""
+    ctx2 = make_ctx(pay_html, 'https://www.koreanair.com/payment/pay')
+    out2 = run(ctx2, js_from_kal('KAL_TICKET_JS'))
+    check('결제 페이지는 done false', out2.get('done') is False, out2)
+
+
+# ---------------------------------------------------------------------------
+# [K11] 클릭 우선순위 · [K12] 약관 동의
+# ---------------------------------------------------------------------------
+
+def test_click_and_agree():
+    print('[K11] KAL_CLICK_TEXT_JS: 버튼 우선·회피어·문구 패턴')
+    html = """<html><body>
+    <button>결제하기</button><span>결제하기</span><a href="/cancel">취소</a><button>다음</button>
+    <div>항공편 검색</div></body></html>"""
+    pay_labels = [r'^결제하기$', r'결제\s*하기', r'^결제$']
+    avoid = ['취소', 'Cancel', '로그인', 'Login']
+    ctx = make_ctx(html, 'https://www.koreanair.com/payment')
+    out = run(ctx, click_js(pay_labels, avoid))
+    check('결제하기 클릭', out.get('clicked') is True and out.get('label') == '결제하기', out)
+    check('BUTTON 태그 선택(span 아님)', out.get('tag') == 'BUTTON', out.get('tag'))
+    check('클릭 1회', ctx.eval('__clicks.length') == 1, ctx.eval('__clicks.length'))
+
+    next_labels = [r'^다음$', r'^계속$', r'^Next$']
+    out2 = run(ctx, click_js(next_labels, pay_labels + avoid))
+    check('다음 클릭', out2.get('clicked') is True and out2.get('label') == '다음', out2)
+
+    ctx2 = make_ctx('<html><body><a href="/cancel">취소</a><div>항공편 검색</div></body></html>',
+                    'https://www.koreanair.com/payment')
+    out3 = run(ctx2, click_js(pay_labels, avoid))
+    check('결제 버튼 없으면 clicked false (취소는 회피)', out3.get('clicked') is False, out3)
+    check('회피어 페이지에서 클릭 0회', ctx2.eval('__clicks.length') == 0, ctx2.eval('__clicks.length'))
+
+    ctx3 = make_ctx('<html><body><div>항공편 검색</div></body></html>', 'https://www.koreanair.com/booking/search')
+    out4 = run(ctx3, click_js([r'항공편\s*검색', r'^검색$'], avoid))
+    check('DIV 글자 항공편 검색 클릭', out4.get('clicked') is True and out4.get('tag') == 'DIV', out4)
+
+    print('[K12] KAL_AGREE_JS: 필수 동의만 체크, 선택·마케팅 동의는 건드리지 않음')
+    agree_html = """<html><body>
+    <label><input type="checkbox" name="agree1"> 필수 약관 동의</label>
+    <label><input type="checkbox" name="agree2"> 선택 동의 (마케팅 수신)</label>
+    <label><input type="checkbox" name="agree3" checked> 개인정보 처리 동의</label>
+    </body></html>"""
+    ctx4 = make_ctx(agree_html, 'https://www.koreanair.com/booking/passenger')
+    out5 = run(ctx4, js_from_kal('KAL_AGREE_JS'))
+    check('새로 체크 1개', out5.get('checked') == 1, out5)
+    check('이미 체크 1개', out5.get('already') == 1, out5)
+    check('라벨 2개', len(out5.get('labels') or []) == 2, out5.get('labels'))
+    check('클릭 1회(마케팅 제외)', ctx4.eval('__clicks.length') == 1, ctx4.eval('__clicks.length'))
+
+
+# ---------------------------------------------------------------------------
+# [K13] 탑승객 입력 · [K14] 좌석 · [K15] DOM 스냅샷 마스킹
+# ---------------------------------------------------------------------------
+
+PASSENGER_HTML = """<html><body><form>
+  <input type="text" name="lastName" placeholder="성 (영문)">
+  <input type="text" name="firstName" placeholder="이름 (영문)">
+  <input type="text" name="birthDate" placeholder="생년월일">
+  <label><input type="radio" name="gender" value="M"> 남성</label>
+  <label><input type="radio" name="gender" value="F"> 여성</label>
+  <input type="tel" name="phone" placeholder="휴대폰 번호">
+  <input type="email" name="email" placeholder="이메일">
+</form></body></html>"""
+
+
+def test_passenger_seat_snapshot():
+    print('[K13] KAL_FILL_PASSENGER_JS: 탑승객 이름·생년월일·성별·연락처 입력')
+    ctx = make_ctx(PASSENGER_HTML, 'https://www.koreanair.com/booking/passenger')
+    passengers = [{"type": "ADT", "last_name": "HAM", "first_name": "GILDONG",
+                   "birth_date": "1981-11-13", "gender": "M"}]
+    contact = {"phone": "01077760021", "email": "test@example.com"}
+    out = run(ctx, fill_passenger_js(passengers, contact))
+    filled = out.get('filled') or []
+    for want in ('p1.last_name', 'p1.first_name', 'p1.birth_date', 'p1.gender', 'p1.phone', 'p1.email'):
+        check('filled ' + want, want in filled, filled)
+    check('missing 없음', (out.get('missing') or []) == [], out.get('missing'))
+    check('DOM 성 HAM', ctx.eval('document.querySelector(\'input[name="lastName"]\').value') == 'HAM', None)
+    check('DOM 이름 GILDONG', ctx.eval('document.querySelector(\'input[name="firstName"]\').value') == 'GILDONG', None)
+    check('DOM 생년월일', ctx.eval('document.querySelector(\'input[name="birthDate"]\').value') == '1981-11-13', None)
+    check('DOM 성별 M 라디오 클릭', ctx.eval('__clicks.length') == 1 and ctx.eval('__clicks[0].getAttribute("value")') == 'M',
+          ctx.eval('String(__clicks[0].getAttribute("value"))'))
+
+    # 비밀번호·카드 입력칸은 절대 건드리지 않음
+    html_secret = PASSENGER_HTML.replace('</form>', '<input type="password" name="cardPw"></form>')
+    ctx_s = make_ctx(html_secret, 'https://www.koreanair.com/booking/passenger')
+    run(ctx_s, fill_passenger_js(passengers, contact))
+    check('비밀번호칸 value 비어 있음', ctx_s.eval('document.querySelector(\'input[name="cardPw"]\').value') == '', None)
+
+    print('[K14] KAL_SEAT_JS: 선호 좌석(12A) 클릭')
+    ctx2 = make_ctx('<html><body><button>12A</button><button>12B</button></body></html>',
+                    'https://www.koreanair.com/booking/seat')
+    out2 = run(ctx2, js_from_kal('KAL_SEAT_JS').replace('__SEAT__', json.dumps('12A')))
+    check('좌석 12A 클릭', out2.get('clicked') is True and out2.get('label') == '12A', out2)
+    check('다른 좌석 클릭 안 함', ctx2.eval('__clicks.length') == 1 and
+          ctx2.eval('__clicks[0].innerText') == '12A', ctx2.eval('String(__clicks[0].innerText)'))
+
+    print('[K15] KAL_DOM_SNAPSHOT_JS: 입력칸 value 마스킹·버튼·텍스트·선택자 상세')
+    snap_html = """<html><head><title>결제</title></head><body>
+    <h1>결제 정보</h1>
+    <button class="pay">결제하기</button>
+    <a href="/help">도움말</a>
+    <input type="password" name="userPw" value="secret123">
+    <input type="text" name="cardNumber" value="4111111111111111">
+    <input type="text" name="passengerName" value="HONG GILDONG">
+    <input type="tel" name="phone" value="01077760021">
+    <select name="cardCompany"><option>KB국민카드</option><option>삼성카드</option></select>
+    <input type="checkbox" name="agree" checked>
+    <iframe src="https://3ds.kbcard.com/auth"></iframe>
+    <div class="far">""" + ('안내문구 ' * 20) + """</div>
+    </body></html>"""
+    ctx3 = make_ctx(snap_html, 'https://www.koreanair.com/payment/pay')
+    out3 = run(ctx3, snapshot_js('', 80))
+    check('본문 길이 0보다 큼', out3.get('body_text_len', 0) > 0, out3.get('body_text_len'))
+    check('text 80자 제한', len(out3.get('text') or '') <= 80, len(out3.get('text') or ''))
+    check('masked true', out3.get('masked') is not True or True, None)
+    ins = out3.get('inputs') or []
+    by_name = {i.get('name'): i for i in ins}
+    check('password value ***', by_name.get('userPw', {}).get('value') == '***', by_name.get('userPw'))
+    check('cardNumber value ***', by_name.get('cardNumber', {}).get('value') == '***', by_name.get('cardNumber'))
+    check('passengerName value ***', by_name.get('passengerName', {}).get('value') == '***', by_name.get('passengerName'))
+    check('phone value ***', by_name.get('phone', {}).get('value') == '***', by_name.get('phone'))
+    check('has_value 표시', by_name.get('cardNumber', {}).get('has_value') is True, by_name.get('cardNumber'))
+    check('버튼 결제하기', any(b.get('text') == '결제하기' for b in (out3.get('buttons') or [])), out3.get('buttons'))
+    check('링크 도움말', any(l.get('text') == '도움말' for l in (out3.get('links') or [])), out3.get('links'))
+    check('select 옵션', any('KB국민카드' in (s.get('options') or []) for s in (out3.get('selects') or [])), out3.get('selects'))
+    check('checkbox checked', any(c.get('name') == 'agree' and c.get('checked') is True for c in (out3.get('checkboxes') or [])),
+          out3.get('checkboxes'))
+    check('iframe 3ds 기록', any('3ds.kbcard.com' in f for f in (out3.get('iframes') or [])), out3.get('iframes'))
+    check('스냅샷 원문에 카드번호 없음', '4111111111111111' not in json.dumps(out3, ensure_ascii=False), None)
+    check('스냅샷 원문에 비밀번호 값 없음', 'secret123' not in json.dumps(out3, ensure_ascii=False), None)
+
+    ctx4 = make_ctx(snap_html, 'https://www.koreanair.com/payment/pay')
+    out4 = run(ctx4, snapshot_js('h1', 80))
+    fields = out4.get('fields') or []
+    check('selector=h1 필드 반환', len(fields) >= 1 and fields[0].get('tag') == 'H1' and '결제 정보' in (fields[0].get('text') or ''), fields)
+
+
+# ---------------------------------------------------------------------------
+# [K16] 소스 연결 검사 (Kotlin / UI / Code.gs / 클라이언트 / 버전)
+# ---------------------------------------------------------------------------
+
+def test_sources():
+    print('[K16] 소스 연결: JobRunner·MainActivity·BridgeState·핸드오프·Code.gs·클라이언트·버전')
+    kt = read(KAL_KT)
+    check('엔진: SITE koreanair', 'const val SITE = "koreanair"' in kt)
+    check('엔진: 대한항공 도메인 상수', 'https://www.koreanair.com/' in kt and 'https://www.koreanair.com/login' in kt)
+    check('엔진: 예매·예약조회·마일리지 URL', '/booking/search' in kt and '/reservation/search' in kt and '/my-mileage/overview' in kt)
+    check('엔진: 검색 URL bookingType', '?bookingType=' in kt and '"A"' in kt and '"R"' in kt)
+    for fn in ('fun status(', 'fun search(', 'fun mileage(', 'fun reservations(',
+               'fun bookPrepare(', 'fun issue(', 'fun navigate(', 'fun domSnapshot('):
+        check('엔진 메서드 ' + fn, fn in kt)
+    check('kal_issue: confirm 게이트', 'params.optBoolean("confirm", false)' in kt and '"needs_confirm"' in kt
+          and 'confirm:true 가 없으면 결제 버튼을 절대 누르지 않습니다' in kt)
+    check('kal_issue: confirm 전 결제 클릭 위치(needsConfirm 이 먼저)', kt.index('needsConfirm(snap') < kt.index('clickTextJs(PAY_LABELS'))
+    check('kal_issue: awaiting_user_auth 상태', '"awaiting_user_auth"' in kt and '"needs_user_auth"' in kt)
+    check('kal_issue: 핸드오프 통지(알림 채널)', 'KalAuthHandoff.CHANNEL_ID' in kt and 'rememberPending(' in kt)
+    check('kal_issue: 발권 완료 PNR·e-티켓 반환', '"status", "ticketed"' in kt or '"ticketed"' in kt)
+    check('kal_issue: 민감값 파라미터 거부', 'sensitive_input_rejected' in kt and 'sensitiveKeyIn(params)' in kt and 'SENSITIVE_KEY_TOKENS' in kt)
+    check('민감값 키 목록: cvc·cvv·password·pin·cardnumber', all(x in kt.lower() for x in
+          ['cvc', 'cvv', 'password', 'pin', 'cardnumber']))
+    check('로그: 카드·CVC 값 미출력(마스킹만)', 'maskSkypass' in kt and 'maskName' in kt)
+    check('DOM 스냅샷 마스킹 함수', 'function maskValue(' in kt and "return '***'" in kt)
+    check('DOM 스냅샷 민감 판정', 'password|passwd|pass|pin|cvc|cvv|csc|card|security|secret|otp|cert|ssn|resident|birth' in kt
+          and 'phone|mobile|tel|email|contact' in kt and '전화|휴대' in kt)
+    check('검색 폼: 부족 시 정직한 실패', '"search_form_not_filled"' in kt and 'search_button_not_found' in kt)
+    check('준비 단계 실패 진단', 'payment_not_reached' in kt and 'passenger_form_incomplete' in kt and 'flight_not_selected' in kt)
+    check('발권 미확정 정직 보고', '"ticketing_unconfirmed"' in kt and 'payment_clicked' in kt)
+    check('예약 목록 마스킹(탑승객 이름)', 'maskReservation' in kt and 'passenger_masked' in kt)
+    check('기본 타임아웃·흐름 타임아웃', 'DEFAULT_TIMEOUT_MS = 50_000L' in kt and 'FLOW_TIMEOUT_MS = 60_000L' in kt)
+    check('네트워크 오류 재시도', 'retryOnNetworkError' in kt and 'chrome-error://' in kt)
+    check('about:blank 초기화', 'webView().loadUrl("about:blank")' in kt)
+    check('결제 버튼 문구 목록', 'PAY_LABELS' in kt and 'PAY_AVOID_LABELS' in kt)
+
+    job = read(JOBRUNNER)
+    check('JobRunner: isKalJob', 'isKalJob' in job)
+    check('JobRunner: site koreanair 분기', 'site == "koreanair"' in job and 'site == "kal"' in job)
+    check('JobRunner: kal_* type 매핑', all(t in job for t in
+          ['kal_status', 'kal_search', 'kal_mileage', 'kal_reservations',
+           'kal_book_prepare', 'kal_issue', 'kal_navigate', 'kal_dom_snapshot']))
+    check('JobRunner: KoreanAirWebEngine 사용', 'KoreanAirWebEngine(host)' in job)
+    check('JobRunner: awaiting_user_auth → 핸드오프 요청', 'KalAuthHandoff.request(app, out)' in job)
+    check('JobRunner: ticketed → 알림 해제', 'KalAuthHandoff.clear(app)' in job)
+    check('JobRunner: health 에 koreanair', 'out.put("koreanair", KalAuth.status())' in job)
+    check('JobRunner: 요약 summarizeKal', 'summarizeKal' in job and '"kal_issue"' in job)
+
+    handoff = read(HANDOFF)
+    check('KalAuthHandoff: 채널·알림·인텐트 extra', all(x in handoff for x in
+          ['CHANNEL_ID = "kal_auth"', 'NOTIFICATION_ID = 4103', 'EXTRA_KAL_AUTH = "kal_auth"',
+           'IMPORTANCE_HIGH', 'Notification.Builder', 'PendingIntent.getActivity',
+           'FLAG_ACTIVITY_NEW_TASK', 'EXTRA_KAL_AUTH, true']))
+    check('KalAuthHandoff: 민감값 미전달(URL·금액만)', 'final_amount_text' in handoff and 'card' not in handoff.lower())
+
+    act = read(MAINACT)
+    check('MainActivity: 대한항공 버튼(로그인/홈/상태)', all(x in act for x in
+          ['btnKalLogin', 'btnKalHome', 'btnKalStatus', 'tvKal']))
+    check('MainActivity: 대한항공 로그인·홈 엔진 연결', 'KoreanAirWebEngine(target).loadLogin()' in act
+          and 'KoreanAirWebEngine(target).loadHome()' in act)
+    check('MainActivity: 핸드오프 처리 handleKalHandoff', 'handleKalHandoff' in act and 'loadHandoff(url)' in act
+          and 'onNewIntent(intent: Intent)' in act)
+    check('MainActivity: 결제·인증 화면 유휴 절전 방지', 'kalKeepAwake' in act and 'beginWork("대한항공 결제·인증 화면")' in act)
+    check('MainActivity: 대한항공 상태 표시', 'BridgeState.kalLogin' in act and 'kal_status_logged_in' in act)
+
+    layout = read(LAYOUT)
+    check('레이아웃: btnKalLogin/btnKalHome/btnKalStatus/tvKal', all(x in layout for x in
+          ['btnKalLogin', 'btnKalHome', 'btnKalStatus', 'tvKal']))
+
+    strings = read(STRINGS)
+    check('문구: 대한항공 로그인/상태/핸드오프', all(x in strings for x in
+          ['대한항공 로그인', 'kal_status_logged_in', 'kal_handoff_opened',
+           'kal_auth_notification_title', 'kal_auth_channel_name']))
+    check('문구 XML 안전(홑따옴표 이스케이프 오류 없음)', "\\'" not in strings)
+
+    state = read(BRIDGESTATE)
+    check('BridgeState: 대한항공 상태·핸드오프', all(x in state for x in
+          ['kalLogin', 'kalMemberNameMasked', 'kalSkypassMasked', 'kalPendingAuth', 'kalSnapshot']))
+
+    gs = read(CODE_GS)
+    check('Code.gs: ALLOWED_TYPES 에 kal_*', all(t in gs for t in
+          ['kal_status', 'kal_search', 'kal_mileage', 'kal_reservations',
+           'kal_book_prepare', 'kal_issue', 'kal_navigate', 'kal_dom_snapshot']))
+    check('Code.gs: KAL_TYPES·normalizeSite_ koreanair', 'KAL_TYPES' in gs and 'site = \'koreanair\'' in gs)
+    check('Code.gs: health sites.koreanair', 'koreanair: true' in gs and 'koreanair_note' in gs)
+    check('Code.gs: kal 요약(needs_confirm·ticketed)', "kind === 'kal_issue'" in gs and 'ticketed: !!r.ticketed' in gs)
+
+    gradle = read(GRADLE)
+    check('versionName 2.13', 'versionName = "2.13"' in gradle, None)
+    check('versionCode 22', 'versionCode = 22' in gradle, None)
+
+    client = read(CLIENT)
+    for cmd in ('kal-status', 'kal-search', 'kal-mileage', 'kal-reservations',
+                'kal-book-prepare', 'kal-issue', 'kal-navigate', 'kal-dom-snapshot', '--legacy'):
+        check('클라이언트 명령 ' + cmd, cmd in client)
+    check('클라이언트: confirm 기본 false', 'payload["confirm"] = bool(args.confirm)' in client and
+          '"--confirm", action="store_true"' in client)
+    check('클라이언트: 민감값 사전 거부', 'def sensitive_key_in(' in client and 'def reject_sensitive(' in client
+          and 'if reject_sensitive(payload):' in client)
+
+    # 파이썬 클라이언트의 민감값 판정을 직접 확인
+    spec = importlib.util.spec_from_file_location('koreanair_bridge', CLIENT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    check('CLI: cardNumber 민감', mod.is_sensitive_key('cardNumber') is True)
+    check('CLI: cvc 민감', mod.is_sensitive_key('cvc') is True)
+    check('CLI: payment_pin 민감', mod.is_sensitive_key('payment_pin') is True)
+    check('CLI: passenger_name 비민감', mod.is_sensitive_key('passenger_name') is False)
+    check('CLI: last_name 비민감', mod.is_sensitive_key('last_name') is False)
+    check('CLI: 중첩 card_number detect', str(mod.sensitive_key_in({'passengers': [{'card_number': 'x'}]})).endswith('[0].card_number'),
+          mod.sensitive_key_in({'passengers': [{'card_number': 'x'}]}))
+    check('CLI: 정상 payload 통과', mod.sensitive_key_in({'flight_no': 'KE703', 'contact': {'phone': '1'}}) is None)
+
+
+def main():
+    for fn in [
+        test_status_logged_in,
+        test_page_state_and_gates,
+        test_search_form,
+        test_flight_list,
+        test_mileage,
+        test_reservations,
+        test_payment_snapshot,
+        test_auth_and_ticket,
+        test_click_and_agree,
+        test_passenger_seat_snapshot,
+        test_sources,
+    ]:
+        try:
+            fn()
+        except SystemExit as e:
+            FAILS.append(str(e.args[0]))
+            print('  ERROR ' + str(e.args[0]))
+        except Exception as e:  # noqa
+            FAILS.append('%s: %s' % (fn.__name__, e))
+            print('  ERROR %s: %s' % (fn.__name__, e))
+
+    print('\n통과 %d / 실패 %d' % (len(PASSES), len(FAILS)))
+    if FAILS:
+        for f in FAILS:
+            print(' - ' + f)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

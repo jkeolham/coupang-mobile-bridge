@@ -1,3 +1,37 @@
+# 빌드 메모 (2026-12-23 v2.13 대한항공 브리지 추가 — 설정값 비운 공개 배포본)
+
+GitHub `v2.13` 릴리즈에 올린 **공개 배포본**. v2.12 와 같은 방식으로
+`android-app/local-script.properties` 만 비운 상태로 빌드한 뒤 원본으로 복원했습니다
+(백업: `/workspace/.android-build/local-script.properties.bak`).
+
+- 변경: `KoreanAirWebEngine.kt`(신규, `kal_status`·`kal_search`·`kal_mileage`·`kal_reservations`·
+  `kal_book_prepare`·`kal_issue`·`kal_navigate`·`kal_dom_snapshot` + `KalAuth`), `KalAuthHandoff.kt`(신규, 알림+앱 전면),
+  `JobRunner.kt`(`isKalJob`·`runKalJob`·health `koreanair`·`summarizeKal`), `BridgeState.kt`(kal 상태·`kalPendingAuth`),
+  `MainActivity.kt`/`activity_main.xml`/`strings.xml`(대한항공 버튼·상태줄·핸드오프), `apps-script/Code.gs`(kal_* 허용·site 정규화·요약),
+  `may-client/koreanair_bridge.py`(신규), `js-tests/run_koreanair_tests.py`(신규). `versionCode` 21 → **22**, `versionName` "2.12" → **"2.13"**
+- 빌드: `local-script.properties` → `scriptUrl=` / `scriptToken=` (백업 후)
+  `gradle --no-daemon --console=plain --max-workers=2 -Dorg.gradle.jvmargs="-Xmx1536m -Dfile.encoding=UTF-8" -x lintVitalRelease assembleRelease assembleDebug`
+  → **BUILD SUCCESSFUL in 44s** (unsigned 2,313,168B)
+- 서명: `zipalign -p -f 4` → `apksigner sign --ks /workspace/.android/debug.keystore` (인증서 SHA-256 `2d325673…3fa2`, v1.3~와 동일)
+- `apksigner verify` → `Verifies`(v2 true / v3 true), `aapt dump badging` → `versionCode='22' versionName='2.13'`
+- **비밀값 미포함 확인**: APK 안 dex·resources 에서 `script.google.com`·`coupang_8cdade`·`AKfycbxo`·`BRIDGE_TOKEN` **0건**
+  (디버그 APK 도 같음)
+- **탑재 확인**: dex 에 `KoreanAirWebEngine`(22) · `KalAuthHandoff`(3) · `kal_issue`(3) · `kal_book_prepare`(2) ·
+  `kal_dom_snapshot`(4) · `kal_search`(3) · `kal_mileage`(2) · `kal_reservations`(2) · `kal_status`(5) ·
+  `kal_navigate`(1) · `awaiting_user_auth`(1) · `needs_confirm`(1) · `ticketing_unconfirmed`(1) ·
+  `sensitive_input_rejected`(1) · `maskSkypass`(1) · `btnKalLogin`(1) · `kal_auth`(5) · `2.13`(3)
+- 결과물: `downloads/coupang-bridge-v2.13.apk` (2,331,043B, md5 `8e91305b279136a60e5313fa0e890142`,
+  sha256 `fcd6a86353ba2c62d2be517b82562e5d272679fb4ebafd0d99d7672bc315a270`),
+  `downloads/coupang-bridge-v2.13-debug.apk` (2,941,273B, md5 `3eba2f6e3c80a8e85a3487f215674a94`)
+- 릴리즈 에셋 이름: `coupang-bridge-v2.13.apk` → https://github.com/jkeolham/coupang-mobile-bridge/releases/download/v2.13/coupang-bridge-v2.13.apk
+- 회귀 시험: 쿠팡 **82개 시나리오 535검사 통과 / 실패 0**, 네이버 **30개 시나리오 206검사 통과 / 실패 0**,
+  대한항공 **199검사 통과 / 실패 0**, Apps Script **39/39**
+- ⚠ 설정값 주의: 공개본은 기본 URL·토큰이 비어 있습니다. 앱 `[스크립트]` 저장 이력이 없는 기기는 설치 후 한 번 넣어야 합니다.
+- ⚠ Apps Script 재배포: `kal_*` type 은 `Code.gs` v2.13 재배포가 있어야 큐에 들어갑니다(재배포 전에는 kal-search/navigate/status 의 `--legacy` 경로만).
+- ⚠ 대한항공 실제 DOM 셀렉터는 실기기 미실측 — `kal-dom-snapshot` 으로 튜닝 전제.
+
+---
+
 # 빌드 메모 (2026-12-15 v2.12 구매 바 대기·판매자 진입 탐색 — 설정값 비운 공개 배포본)
 
 GitHub `v2.12` 릴리즈에 올린 **공개 배포본**. v2.11 과 같은 방식으로

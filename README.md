@@ -24,8 +24,8 @@
 - **결제 자동화 없음**: 검색 / 상품 상세 / 장바구니 담기까지만. 결제는 폰에서 직접.
 - **AI 개입 없음**: 큐에 쌓인 JSON 작업을 그대로 옮기는 얇은 중계만 있습니다.
 
-**앱 버전: v2.12** (`versionCode` 21) — 앱 화면 상단과 알림 제목, `GET /health` 의 `version` 필드에 같은 값이 나옵니다.
-쿠팡 + **네이버 쇼핑(스마트스토어·브랜드스토어)** 을 한 앱·한 큐로 처리합니다.
+**앱 버전: v2.13** (`versionCode` 22) — 앱 화면 상단과 알림 제목, `GET /health` 의 `version` 필드에 같은 값이 나옵니다.
+쿠팡 + **네이버 쇼핑(스마트스토어·브랜드스토어)** + **대한항공 예약·발권** 을 한 앱·한 큐로 처리합니다.
 
 > 빌드 규칙(2026-12-12 사용자 지시): **사소한 수정이라도 빌드할 때마다 `versionName`·`versionCode` 를 올립니다.**
 > 같은 버전명으로 덮어 올리면 폰에 어느 빌드가 깔렸는지 구분할 수 없습니다.
@@ -294,6 +294,46 @@ python3 may-client/coupang_bridge.py product 9747895127 --site naver --store non
 - Apps Script: `python3 apps-script/tests/queue_test.py` → **29/29 통과**(서버 변경 없음 — 재배포 불필요)
 - APK: `coupang-bridge-v2.7.apk` (2,249,067B, md5 `95ec3acd95e8515cefe9f79e541c11fc`), `apksigner verify` → `Verifies` (v2·v3 true),
   인증서 SHA-256 `2d32567331866b6d72208178f015add12e05ac7d6a9797517e59cf55ebf13fa2` (v1.3~v2.6과 동일 키 — 덮어쓰기 설치 가능)
+
+---
+
+## v2.13 — 대한항공 브리지 추가: 예약·발권 (2026-12-23)
+
+같은 앱·같은 큐에 **대한항공(www.koreanair.com) 예약·발권** 엔진을 추가했습니다. 앱 화면에는 `대한항공 로그인`·`대한항공`·`대한항공 상태` 버튼과 상태줄을 넣었고, 같은 WebView·쿠키를 그대로 씁니다.
+
+### 지원 작업 (`kal_*`)
+
+| type | 하는 일 |
+|---|---|
+| `kal_status` | 로그인 여부, 회원명·스카이패스 번호(마스킹), 등급, 현재 URL |
+| `kal_search` | 편도/왕복 항공편 검색(일반 유상 / `mode: "award"`·`award: true` 보너스 마일리지) → 편명·출도착시각·공항·운임/마일리지·잔여석·매진 |
+| `kal_mileage` | 보유/사용 가능 마일리지, 회원 등급, 소멸 예정 마일리지 |
+| `kal_reservations` | 내 예약 목록(PNR·전자항공권 번호·구간·일시·상태·발권 여부). `pnr`+`depart_date`+`passenger_name` 을 주면 비회원 조회 |
+| `kal_book_prepare` | 항공편·운임 선택 → 탑승객(이름/생년월일/성별/연락처) 입력 → 좌석/부가서비스 → **결제 직전 스냅샷**(최종 금액·운임/유류할증료/세금·마일리지 사용·환불/변경 규정·여정) |
+| `kal_issue` | 예약·발권. `confirm: true` 가 없으면 결제 버튼을 누르지 않고 `status: "needs_confirm"` + 금액/구간 요약. 사용자 직접 인증(카드 입력·3DS·간편인증·보안키패드) 화면이면 `status: "awaiting_user_auth"` 로 **앱 전면 + 알림 핸드오프**. 발권 완료 화면이면 `status: "ticketed"` + PNR·e-티켓(180-…)·구간 |
+| `kal_navigate` | 대한항공 도메인 화면 이동(`action: back/reload/home/login/mileage/reservations/booking`) |
+| `kal_dom_snapshot` | 실기기 DOM 튜닝용 안전 스냅샷(입력칸 value 는 민감 필드 전부 `***`) |
+
+### 안전 게이트
+
+- **민감값 거부**: 카드번호·CVC·비밀번호·PIN 같은 키가 파라미터 어디든 있으면 앱과 `koreanair_bridge.py` 둘 다 `sensitive_input_rejected` 로 거부합니다. 로그·큐·응답에 값이 남지 않습니다.
+- **confirm 게이트**: `kal_issue` 는 `confirm: true` 전에는 `KAL_PAY_LABELS` 버튼을 절대 누르지 않습니다(`needs_confirm`, `clicked_pay: false`).
+- **사용자 인증 핸드오프**: `confirm: true` 여도 카드 입력칸·비밀번호칸·보안키패드·3DS iframe·간편인증 문구가 감지되면 결제를 누르지 않고 `awaiting_user_auth` 를 돌려주며, `KalAuthHandoff` 가 **알림(채널 `kal_auth`) + 앱 전면 이동**(`MainActivity.onNewIntent` → `loadHandoff(url)`)을 실행합니다. 사용자가 폰에서 인증을 마친 뒤 같은 `kal_issue` 를 다시 보내면 이미 발권됐는지 먼저 확인해 결과를 돌려주고, 다시 결제를 누르지 않습니다.
+- **정직한 보고**: 검색 폼·항공편 카드·탑승객 입력칸을 찾지 못하거나 결제 화면에 도달하지 못하면 `search_form_not_filled`·`flight_not_selected`·`passenger_form_incomplete`·`payment_not_reached` 와 `diag`(버튼·입력칸·iframe 목록, 값 없음)를 돌려줍니다. 결제 버튼을 누른 뒤 결과를 확인하지 못하면 `ticketing_unconfirmed` + `payment_clicked: true` 로 남기고 자동으로 다시 누르지 않습니다.
+
+### 클라이언트 · Apps Script
+
+- `may-client/koreanair_bridge.py` 신규: `kal-status`·`kal-search`·`kal-mileage`·`kal-reservations`·`kal-book-prepare`·`kal-issue`(`--confirm` 없으면 confirm=false)·`kal-navigate`·`kal-dom-snapshot`.
+- `apps-script/Code.gs` ALLOWED_TYPES 에 `kal_*` 추가, `KAL_TYPES`·`normalizeSite_`(`site=koreanair`)·`summarize_`·health `sites.koreanair`. **이 부분은 Apps Script 웹앱 재배포가 필요합니다.** 재배포 전에는 `kal-status --legacy`(health), `kal-search --legacy`(search+site), `kal-navigate --legacy`(open+site) 만 동작합니다.
+- ⚠ **실기기 튜닝 전제**: 대한항공 실제 DOM 셀렉터(입력칸 name/id, 버튼 문구, 항공편 카드 구조)는 아직 실기기에서 실측하지 않았습니다. 첫 사용 때 `kal-dom-snapshot` 으로 화면 구조를 읽어 맞추는 것을 전제로 합니다.
+
+### 검증 (v2.13)
+
+- 대한항공 회귀: `python3 android-app/js-tests/run_koreanair_tests.py` → **199검사 통과 / 실패 0**
+- 쿠팡 회귀: 535검사 통과 / 실패 0 (버전 검사만 2.13/22 갱신)
+- 네이버 회귀: 30개 시나리오 206검사 통과 / 실패 0
+- Apps Script 큐: **39/39** (대한항공 10검사 추가)
+- APK: `coupang-bridge-v2.13.apk` (2,331,043B, md5 `8e91305b279136a60e5313fa0e890142`, sha256 `fcd6a86353ba2c62d2be517b82562e5d272679fb4ebafd0d99d7672bc315a270`), `versionCode='22' versionName='2.13'`, `apksigner verify` → `Verifies` (v2·v3), 인증서 SHA-256 `2d325673…3fa2`(v1.3~와 동일 키 — 덮어쓰기 설치 가능), 공개본에 Apps Script URL·토큰 0건.
 
 ---
 
@@ -900,6 +940,9 @@ python3 android-app/js-tests/run_tests.py
 
 # 4) 네이버 쇼핑 엔진 (목업 DOM 30개 시나리오 206검사, py-mini-racer 필요)
 python3 android-app/js-tests/run_naver_tests.py
+
+# 5) 대한항공 엔진 (v2.13, 199검사, py-mini-racer 필요)
+python3 android-app/js-tests/run_koreanair_tests.py
 ```
 
 ---
@@ -908,6 +951,7 @@ python3 android-app/js-tests/run_naver_tests.py
 
 | 버전 | 날짜 | 내용 |
 |---|---|---|
+| v2.13 | 2026-12-23 | **대한항공 예약·발권 추가**: `KoreanAirWebEngine.kt`(`kal_status`·`kal_search`·`kal_mileage`·`kal_reservations`·`kal_book_prepare`·`kal_issue`·`kal_navigate`·`kal_dom_snapshot`), `KalAuthHandoff.kt`(알림+앱 전면 핸드오프), 앱 UI의 대한항공 로그인/홈/상태 버튼·상태줄, `may-client/koreanair_bridge.py`, `Code.gs` `kal_*` 허용·site 정규화·요약. `kal_issue` 는 `confirm:true` 전에는 결제 버튼을 누르지 않고(`needs_confirm`), 사용자 직접 인증 화면이면 `awaiting_user_auth` 로 핸드오프하며 발권 완료 시 PNR·e-티켓을 반환. 민감값(카드·CVC·비밀번호·PIN)은 파라미터·로그·스냅샷에 남기지 않음. 대한항공 199검사, 쿠팡 535검사, 네이버 206검사, Apps Script 39검사 |
 | v2.12 | 2026-12-15 | **구매 바 대기·판매자 진입 탐색 보강**: `CART_READY_JS` 가 상품 제목만 보고 통과하던 것을 고쳐 담기·구매하기·판매자 보기(77)·품절 같은 실제 구매 바 액션이 DOM 에 나타날 때까지 기다리고, `clickAddButton()` 이 후보 0개일 때 8초 안에서 최대 4회 재탐색합니다. `SELLER_ENTRY_JS` 는 구매 바의 `보기(77)`·`판매처 보기`·`다른 판매자`·`77명 보기` 까지 인정하고(구매 바 밖 '보기'는 무시), 실패해도 `entry_candidates`(최대 15개)·`bar_ready`·`bar_text` 를 남깁니다. 옵션 번호를 지정받으면 홈 피드 카드 클릭을 생략해 `vendorItemId` 가 덮어써지지 않게 하고 `item_id_requested`·`item_id_landed`·`item_id_mismatch` 로 대조 결과를 남깁니다. `product` 의 `seller: 보기(77)` 표시 오류 수정. 쿠팡 534검사, 네이버 206검사 |
 | v2.11 | 2026-12-15 | **다중 판매자 상품 담기**: 상품 페이지에 담기 버튼 없이 `판매자 보기(77)` 진입 버튼만 있는 상품(몬스터에너지 제로 슈거 355ml 24개)에서 `SELLER_ENTRY_JS` 로 진입 버튼을 찾아 누르고, `SELLER_LIST_JS` 로 판매자 목록(바텀시트·레이어·`offerList` 페이지)에서 품절을 뺀 **첫 행**의 `담기`를 누릅니다. 담기 버튼이 없는 목록은 첫 행을 눌러 판매자 상품 화면으로 넘어간 뒤 담기 버튼을 다시 찾습니다(`SELLER_ROW_READY_MS` 8초). 목록 담기를 누른 경우 2차 시트 클릭을 생략하고 `data-cb-seller-pick` 으로 재클릭을 막아 수량 2개가 되는 것을 방지합니다. 결과에 `seller_flow`·`seller_pick`·`seller_price` 등 판매자 정보를 남깁니다. 쿠팡 489검사, 네이버 206검사 |
 | v2.10 | 2026-12-13 | **옵션 오선택·단가 오파싱 수정 + 인앱 업데이트**: `OPTION_SELECT_JS` 에 `product_id` 가드를 넣어 후보를 감싼 링크의 상품번호가 요청 상품과 다르면(`foreign`) 제외하고, 추천·연관·캐러셀 영역을 빼고 옵션 영역 후보를 우선하며, `옵션 영역 클릭 → 옵션 선택 열기 → 전역 클릭` 순으로 바꿨습니다. 수량 토큰은 `24개`/`24캔` 처럼 단위까지 유지합니다. `PRODUCT_JS` 는 금액 뒤 단위가격(`237원 (100ml당)`)을 판매가로 집지 않습니다. **GitHub Releases 인앱 업데이트**: `AppUpdater` 가 `releases/latest` 의 `tag_name` 을 `BuildConfig.VERSION_NAME` 과 비교해 더 새 버전이면 `*.apk` 를 내려받아 `FileProvider` URI 로 설치 화면을 엽니다(`업데이트 확인` 버튼, `REQUEST_INSTALL_PACKAGES`, `res/xml/file_paths.xml`). 배포 URL·스크립트 토큰은 저장소에서 빼고 `local-script.properties`(git 제외)로 주입합니다. 쿠팡 455검사, 네이버 206검사 |
