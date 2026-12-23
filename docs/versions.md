@@ -3,6 +3,38 @@
 v1.3~v2.12 의 자세한 변경·빌드 기록은 `README.md` 의 각 버전 절과 「변경 이력」 표,
 `android-app/BUILD-NOTES.md` 에 있습니다. 이 문서는 새 버전부터 따로 모읍니다.
 
+## v2.14 (2026-12-23) — 슬림 상단 바·설정/로그 접기·스크롤
+
+**버전**: `versionName` `"2.14"`, `versionCode` 23 (v2.13 의 22 → 23)
+
+### 변경
+
+- `android-app/app/src/main/res/layout/activity_main.xml`
+  - 슬림 상단 바(`topBar`): 왼쪽 `tvHeaderSummary`(버전 · FCM · 대한항공 한 줄 요약), 오른쪽 `btnToggleSettings`(`설정 ▾` / `접기 ▴`).
+  - 한 줄 빠른 조작 바(`quickBar`): `btnQuickCoupang` · `btnQuickNaver` · `btnQuickKal` · `btnQuickBack` · `btnQuickReload`.
+  - 기존 설정 패널 전체를 `MaxHeightScrollView`(`settingsScroll`) 안으로 넣음(기본 `gone`, 화면 높이 50% 안에서 스크롤).
+  - 하단 로그 바(`logBar`) + `btnToggleLog`(`로그 ▾` / `로그 숨김`). `tvLog` 는 기본 `gone`.
+  - 기존 버튼 ID·`tv*`·`swServer`·`webContainer` 모두 보존.
+- `MaxHeightScrollView.kt` (신규): `onMeasure` 에서 화면 높이의 `maxHeightRatio`(0.50)로 높이를 제한하는 ScrollView.
+- `Prefs.kt`: `settings_collapsed`·`log_collapsed` 키 추가(둘 다 기본 `true` = 접힘). `settingsCollapsed()`·`setSettingsCollapsed()`·
+  `logCollapsed()`·`setLogCollapsed()`.
+- `MainActivity.kt`: 저장된 접힘 상태 복원, `btnToggleSettings`/`btnToggleLog` 토글, `collapseSettingsForWeb()`
+  (쿠팡·네이버 로그인·대한항공 로그인/홈·장바구니·빠른 조작 바 등 페이지를 여는 버튼을 누르면 설정 패널 자동 접힘),
+  헤더 요약 갱신, 빠른 조작 바 5버튼 연결. `로그 지우기`(`btnClearLog`)는 기존 그대로.
+- `strings.xml`: `header_summary`·`settings_show`·`settings_hide`·`log_show`·`log_hide`·`log_label`·`quick_*` 등.
+- `colors.xml`: `log_button`.
+- `js-tests/run_tests.py`: `test_v214_collapsible_ui_source` 20검사 추가 (83 시나리오 555검사).
+
+### 검증
+
+- 쿠팡 회귀: **555검사 통과 / 실패 0** · 네이버 회귀: **206검사 통과 / 실패 0** · 대한항공 회귀: **199검사 통과 / 실패 0** · Apps Script: **39/39 통과**
+- 빌드: `/workspace/.android-build` 툴체인, `local-script.properties` 비운 상태로 `assembleRelease assembleDebug -x lintVitalRelease` → **BUILD SUCCESSFUL**
+- APK: `/workspace/downloads/coupang-bridge-v2.14.apk` (2,343,331B, md5 `049c2ffb3d33fa884ca8313413b719a1`,
+  sha256 `87cece60e7994c9d8b38a8f2ad96ebe8ad6d7e3bb8665502c26da1dd1346dbab`), `apksigner verify` → `Verifies`(v2·v3 true),
+  `aapt dump badging` → `versionCode='23' versionName='2.14'`, 인증서 SHA-256 `2d32567331866b6d72208178f015add12e05ac7d6a9797517e59cf55ebf13fa2`(v1.3~와 동일 — 덮어쓰기 설치 가능)
+- 비밀값 미포함 확인: dex·resources 에서 `script.google.com`·`coupang_8`·`AKfycb`·`BRIDGE_TOKEN` **0건**
+- 디버그 APK: `/workspace/downloads/coupang-bridge-v2.14-debug.apk` (2,951,913B, md5 `2bb6737fbd0ccf79f7119d0ad90f1be5`)
+
 ## v2.13 (2026-12-23) — 대한항공 브리지 추가: 예약·발권
 
 **버전**: `versionName` `"2.13"`, `versionCode` 22 (v2.12 의 21 → 22)

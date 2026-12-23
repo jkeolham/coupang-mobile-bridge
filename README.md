@@ -24,7 +24,7 @@
 - **결제 자동화 없음**: 검색 / 상품 상세 / 장바구니 담기까지만. 결제는 폰에서 직접.
 - **AI 개입 없음**: 큐에 쌓인 JSON 작업을 그대로 옮기는 얇은 중계만 있습니다.
 
-**앱 버전: v2.13** (`versionCode` 22) — 앱 화면 상단과 알림 제목, `GET /health` 의 `version` 필드에 같은 값이 나옵니다.
+**앱 버전: v2.14** (`versionCode` 23) — 앱 화면 상단과 알림 제목, `GET /health` 의 `version` 필드에 같은 값이 나옵니다.
 쿠팡 + **네이버 쇼핑(스마트스토어·브랜드스토어)** + **대한항공 예약·발권** 을 한 앱·한 큐로 처리합니다.
 
 > 빌드 규칙(2026-12-12 사용자 지시): **사소한 수정이라도 빌드할 때마다 `versionName`·`versionCode` 를 올립니다.**
@@ -294,6 +294,25 @@ python3 may-client/coupang_bridge.py product 9747895127 --site naver --store non
 - Apps Script: `python3 apps-script/tests/queue_test.py` → **29/29 통과**(서버 변경 없음 — 재배포 불필요)
 - APK: `coupang-bridge-v2.7.apk` (2,249,067B, md5 `95ec3acd95e8515cefe9f79e541c11fc`), `apksigner verify` → `Verifies` (v2·v3 true),
   인증서 SHA-256 `2d32567331866b6d72208178f015add12e05ac7d6a9797517e59cf55ebf13fa2` (v1.3~v2.6과 동일 키 — 덮어쓰기 설치 가능)
+
+---
+
+## v2.14 — 슬림 상단 바·설정/로그 접기·스크롤 (2026-12-23)
+
+설정 패널과 하단 로그창이 WebView 공간을 너무 많이 차지하던 문제를 고쳤습니다.
+
+- **슬림 상단 바(항상 표시, 1줄)**: 왼쪽에 `v2.14 · FCM 대기 · 대한항공 확인 전` 같은 상태 요약(`tvHeaderSummary`), 오른쪽에 **`설정 ▾` / `접기 ▴`** 토글 버튼(`btnToggleSettings`, 브랜드 색 강조).
+- **한 줄 빠른 조작 바**: `쿠팡` · `네이버` · `대한항공` · `←` · `↻` 만 작게 배치.
+- **설정 패널 접기/펼치기 + 스크롤**: 기존 설정·버튼 전체를 `MaxHeightScrollView`(`settingsScroll`)로 감싸 화면 높이의 **50%** 안에서 스크롤됩니다. 기본은 접힘이고 `SharedPreferences` `settings_collapsed` 로 저장되어 재실행해도 유지됩니다. `쿠팡`·`네이버 로그인`·`대한항공 로그인` 등 페이지를 여는 버튼을 누르면 **자동으로 접힙니다**.
+- **하단 로그창 접기/펼치기**: `요청 로그` 바의 **`로그 ▾` / `로그 숨김`** 버튼(`btnToggleLog`)으로 `tvLog` 를 접고 펼칩니다(기본 접힘, `log_collapsed` 저장). `로그 지우기` 는 그대로 동작합니다.
+- 접었을 때 상단 바·빠른 조작 바·하단 로그 바(약 90dp)만 남아 WebView 가 화면의 85~90% 이상을 차지합니다.
+- 기존 버튼 ID·동작·`SharedPreferences` 키·엔진·`JobRunner`·FCM·인앱 업데이트는 그대로이며, 새 키는 `settings_collapsed`·`log_collapsed` 뿐입니다.
+
+### 검증 (v2.14)
+
+- 쿠팡 회귀: `python3 android-app/js-tests/run_tests.py` → 83개 시나리오 **555검사 통과 / 실패 0** (v2.14 UI 소스 검사 20개 추가)
+- 네이버 회귀: 206검사 통과 / 실패 0 · 대한항공 회귀: 199검사 통과 / 실패 0 · Apps Script 큐: 39/39
+- APK: `coupang-bridge-v2.14.apk` (2,343,331B, md5 `049c2ffb3d33fa884ca8313413b719a1`, sha256 `87cece60e7994c9d8b38a8f2ad96ebe8ad6d7e3bb8665502c26da1dd1346dbab`), `versionCode='23' versionName='2.14'`, `apksigner verify` → `Verifies` (v2·v3), 인증서 SHA-256 `2d325673…3fa2`(v1.3~와 동일 키 — 덮어쓰기 설치 가능), 공개본에 Apps Script URL·토큰 0건.
 
 ---
 
@@ -935,7 +954,7 @@ python3 n100-relay/selftest_local.py
 # 2) Apps Script 큐 로직 (V8 필요: pip3 install py-mini-racer)
 python3 apps-script/tests/queue_test.py
 
-# 3) JS 파서·담기 판정·탐색 로직 (목업 DOM 76개 시나리오, py-mini-racer 필요)
+# 3) JS 파서·담기 판정·탐색 로직 (목업 DOM 83개 시나리오 555검사, v2.14, py-mini-racer 필요)
 python3 android-app/js-tests/run_tests.py
 
 # 4) 네이버 쇼핑 엔진 (목업 DOM 30개 시나리오 206검사, py-mini-racer 필요)
@@ -951,6 +970,7 @@ python3 android-app/js-tests/run_koreanair_tests.py
 
 | 버전 | 날짜 | 내용 |
 |---|---|---|
+| v2.14 | 2026-12-23 | **슬림 상단 바·설정/로그 접기·스크롤**: 맨 위 한 줄 상태 요약(`tvHeaderSummary`) + `설정 ▾`/`접기 ▴` 토글(`btnToggleSettings`)과 한 줄 빠른 조작 바(쿠팡·네이버·대한항공·←·↻)만 항상 보이고, 기존 설정 패널 전체는 `MaxHeightScrollView`(화면 높이 50% 제한, 기본 접힘, `settings_collapsed` 저장) 안에서 스크롤됩니다. `쿠팡`·`네이버 로그인`·`대한항공 로그인` 등 페이지를 여는 버튼을 누르면 설정 패널이 자동으로 접힙니다. 하단 로그창도 `로그 ▾`/`로그 숨김`(`btnToggleLog`, 기본 접힘, `log_collapsed` 저장)으로 접고 펼칩니다. 기존 버튼 ID·동작·엔진·JobRunner·FCM·인앱 업데이트는 그대로. 쿠팡 555검사(83시나리오), 네이버 206검사, 대한항공 199검사, Apps Script 39검사 |
 | v2.13 | 2026-12-23 | **대한항공 예약·발권 추가**: `KoreanAirWebEngine.kt`(`kal_status`·`kal_search`·`kal_mileage`·`kal_reservations`·`kal_book_prepare`·`kal_issue`·`kal_navigate`·`kal_dom_snapshot`), `KalAuthHandoff.kt`(알림+앱 전면 핸드오프), 앱 UI의 대한항공 로그인/홈/상태 버튼·상태줄, `may-client/koreanair_bridge.py`, `Code.gs` `kal_*` 허용·site 정규화·요약. `kal_issue` 는 `confirm:true` 전에는 결제 버튼을 누르지 않고(`needs_confirm`), 사용자 직접 인증 화면이면 `awaiting_user_auth` 로 핸드오프하며 발권 완료 시 PNR·e-티켓을 반환. 민감값(카드·CVC·비밀번호·PIN)은 파라미터·로그·스냅샷에 남기지 않음. 대한항공 199검사, 쿠팡 535검사, 네이버 206검사, Apps Script 39검사 |
 | v2.12 | 2026-12-15 | **구매 바 대기·판매자 진입 탐색 보강**: `CART_READY_JS` 가 상품 제목만 보고 통과하던 것을 고쳐 담기·구매하기·판매자 보기(77)·품절 같은 실제 구매 바 액션이 DOM 에 나타날 때까지 기다리고, `clickAddButton()` 이 후보 0개일 때 8초 안에서 최대 4회 재탐색합니다. `SELLER_ENTRY_JS` 는 구매 바의 `보기(77)`·`판매처 보기`·`다른 판매자`·`77명 보기` 까지 인정하고(구매 바 밖 '보기'는 무시), 실패해도 `entry_candidates`(최대 15개)·`bar_ready`·`bar_text` 를 남깁니다. 옵션 번호를 지정받으면 홈 피드 카드 클릭을 생략해 `vendorItemId` 가 덮어써지지 않게 하고 `item_id_requested`·`item_id_landed`·`item_id_mismatch` 로 대조 결과를 남깁니다. `product` 의 `seller: 보기(77)` 표시 오류 수정. 쿠팡 534검사, 네이버 206검사 |
 | v2.11 | 2026-12-15 | **다중 판매자 상품 담기**: 상품 페이지에 담기 버튼 없이 `판매자 보기(77)` 진입 버튼만 있는 상품(몬스터에너지 제로 슈거 355ml 24개)에서 `SELLER_ENTRY_JS` 로 진입 버튼을 찾아 누르고, `SELLER_LIST_JS` 로 판매자 목록(바텀시트·레이어·`offerList` 페이지)에서 품절을 뺀 **첫 행**의 `담기`를 누릅니다. 담기 버튼이 없는 목록은 첫 행을 눌러 판매자 상품 화면으로 넘어간 뒤 담기 버튼을 다시 찾습니다(`SELLER_ROW_READY_MS` 8초). 목록 담기를 누른 경우 2차 시트 클릭을 생략하고 `data-cb-seller-pick` 으로 재클릭을 막아 수량 2개가 되는 것을 방지합니다. 결과에 `seller_flow`·`seller_pick`·`seller_price` 등 판매자 정보를 남깁니다. 쿠팡 489검사, 네이버 206검사 |

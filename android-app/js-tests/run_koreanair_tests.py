@@ -668,8 +668,8 @@ def test_sources():
     check('Code.gs: kal 요약(needs_confirm·ticketed)', "kind === 'kal_issue'" in gs and 'ticketed: !!r.ticketed' in gs)
 
     gradle = read(GRADLE)
-    check('versionName 2.13', 'versionName = "2.13"' in gradle, None)
-    check('versionCode 22', 'versionCode = 22' in gradle, None)
+    check('versionName 2.14', 'versionName = "2.14"' in gradle, None)
+    check('versionCode 23', 'versionCode = 23' in gradle, None)
 
     client = read(CLIENT)
     for cmd in ('kal-status', 'kal-search', 'kal-mileage', 'kal-reservations',

@@ -79,6 +79,24 @@
     <string name="kal_auth_notification_text">앱을 열어 대한항공 화면에서 직접 인증을 마쳐 주세요</string>
 
     <string name="log_empty">요청 기록 없음</string>
+
+    <!-- v2.14 슬림 상단 바 · 설정/로그 접기 -->
+    <string name="header_summary_default">v— · 상태 확인 중</string>
+    <string name="header_summary">v%1$s · %2$s · %3$s</string>
+    <string name="header_fcm_waiting">FCM 대기</string>
+    <string name="header_fcm_error">FCM 오류</string>
+    <string name="header_fcm_checking">FCM 확인 중</string>
+    <string name="header_kal_logged_in">대한항공 로그인됨</string>
+    <string name="header_kal_logged_out">대한항공 미로그인</string>
+    <string name="header_kal_unknown">대한항공 확인 전</string>
+    <string name="settings_show">설정 ▾</string>
+    <string name="settings_hide">접기 ▴</string>
+    <string name="log_label">요청 로그</string>
+    <string name="log_show">로그 ▾</string>
+    <string name="log_hide">로그 숨김</string>
+    <string name="quick_naver">네이버</string>
+    <string name="quick_back">←</string>
+    <string name="quick_reload">↻</string>
     <string name="settings_unavailable">설정 화면을 열 수 없습니다.</string>
 
     <!-- v2.10 GitHub Releases 인앱 업데이트 -->

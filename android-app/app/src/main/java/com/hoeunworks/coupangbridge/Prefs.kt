@@ -18,6 +18,9 @@ object Prefs {
     private const val KEY_FCM_TOKEN = "fcm_token"
     private const val KEY_SCRIPT_URL = "script_url"
     private const val KEY_SCRIPT_TOKEN = "script_token"
+    // v2.14: 상단 설정 패널·하단 로그창 접힘 상태 (기본 = 접힘)
+    private const val KEY_SETTINGS_COLLAPSED = "settings_collapsed"
+    private const val KEY_LOG_COLLAPSED = "log_collapsed"
 
     const val DEFAULT_PORT = 8765
 
@@ -83,6 +86,22 @@ object Prefs {
 
     fun queueClient(ctx: Context): AppsScriptQueueClient =
         AppsScriptQueueClient(scriptUrl(ctx), scriptToken(ctx))
+
+    // --- v2.14 화면 접기/펼치기 ----------------------------------------
+
+    /** 설정 패널 접힘 상태. 기본 true(접힘) — 앱을 열면 바로 웹화면을 넓게 봅니다. */
+    fun settingsCollapsed(ctx: Context): Boolean = sp(ctx).getBoolean(KEY_SETTINGS_COLLAPSED, true)
+
+    fun setSettingsCollapsed(ctx: Context, value: Boolean) {
+        sp(ctx).edit().putBoolean(KEY_SETTINGS_COLLAPSED, value).apply()
+    }
+
+    /** 하단 로그창 접힘 상태. 기본 true(접힘). */
+    fun logCollapsed(ctx: Context): Boolean = sp(ctx).getBoolean(KEY_LOG_COLLAPSED, true)
+
+    fun setLogCollapsed(ctx: Context, value: Boolean) {
+        sp(ctx).edit().putBoolean(KEY_LOG_COLLAPSED, value).apply()
+    }
 
     /** Tailscale 주소를 못 찾았을 때도 Wi-Fi 로 붙게 할지 (기본 false = Tailscale 주소에만 바인딩) */
     fun forceBindAll(ctx: Context): Boolean = sp(ctx).getBoolean(KEY_FORCE_BIND_ALL, false)

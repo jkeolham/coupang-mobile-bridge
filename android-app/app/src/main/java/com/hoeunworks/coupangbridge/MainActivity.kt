@@ -13,6 +13,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
 import android.widget.FrameLayout
@@ -51,6 +52,13 @@ class MainActivity : Activity() {
     private lateinit var tvUpdate: TextView
     private lateinit var btnUpdate: android.widget.Button
     private lateinit var webContainer: FrameLayout
+    // v2.14: 슬림 상단 바 상태 요약 · 설정/로그 접기 토글
+    private lateinit var tvHeaderSummary: TextView
+    private lateinit var btnToggleSettings: android.widget.Button
+    private lateinit var btnToggleLog: android.widget.Button
+    private lateinit var settingsScroll: View
+    private var settingsCollapsed = true
+    private var logCollapsed = true
 
     private var webView: WebView? = null
     private var engine: CoupangWebEngine? = null
@@ -89,6 +97,10 @@ class MainActivity : Activity() {
         btnUpdate = findViewById(R.id.btnUpdate)
         tvUpdate.text = getString(R.string.update_idle)
         webContainer = findViewById(R.id.webContainer)
+        tvHeaderSummary = findViewById(R.id.tvHeaderSummary)
+        btnToggleSettings = findViewById(R.id.btnToggleSettings)
+        btnToggleLog = findViewById(R.id.btnToggleLog)
+        settingsScroll = findViewById(R.id.settingsScroll)
 
         val token = Prefs.ensureToken(this)
         tvToken.text = getString(R.string.token_label, token)
@@ -100,6 +112,9 @@ class MainActivity : Activity() {
 
         setupWebView()
         wireButtons()
+        // v2.14: 저장된 접힘 상태 복원 (기본 = 설정·로그 모두 접힘) — 재실행해도 유지됩니다.
+        applySettingsCollapsed(Prefs.settingsCollapsed(this), save = false)
+        applyLogCollapsed(Prefs.logCollapsed(this), save = false)
         startFcm()
 
         if (Prefs.autoStart(this) && !BridgeForegroundService.isRunning) {
@@ -136,6 +151,7 @@ class MainActivity : Activity() {
         val url = pending?.optString("url").orEmpty().ifBlank { KoreanAirWebEngine.HOME_URL }
         BridgeState.log("대한항공 결제·인증 화면을 엽니다: " + url)
         KoreanAirWebEngine(target).loadHandoff(url)
+        collapseSettingsForWeb()
         kalKeepAwake = true
         Toast.makeText(this, R.string.kal_handoff_opened, Toast.LENGTH_LONG).show()
         refresh()
@@ -195,6 +211,31 @@ class MainActivity : Activity() {
     }
 
     // ------------------------------------------------------------------
+    // v2.14 화면 접기/펼치기
+    // ------------------------------------------------------------------
+
+    /** 설정 패널 접힘/펼침 적용. save=true 면 SharedPreferences 에 저장해 재실행 시 유지합니다. */
+    private fun applySettingsCollapsed(collapsed: Boolean, save: Boolean = true) {
+        settingsCollapsed = collapsed
+        if (save) Prefs.setSettingsCollapsed(this, collapsed)
+        settingsScroll.visibility = if (collapsed) View.GONE else View.VISIBLE
+        btnToggleSettings.text = getString(if (collapsed) R.string.settings_show else R.string.settings_hide)
+    }
+
+    /** 하단 로그창 접힘/펼침 적용. */
+    private fun applyLogCollapsed(collapsed: Boolean, save: Boolean = true) {
+        logCollapsed = collapsed
+        if (save) Prefs.setLogCollapsed(this, collapsed)
+        tvLog.visibility = if (collapsed) View.GONE else View.VISIBLE
+        btnToggleLog.text = getString(if (collapsed) R.string.log_show else R.string.log_hide)
+    }
+
+    /** 페이지를 여는 버튼(쿠팡·네이버 로그인·대한항공 로그인 등)을 누르면 설정 패널을 접어 웹화면을 넓게 보여 줍니다. */
+    private fun collapseSettingsForWeb() {
+        if (!settingsCollapsed) applySettingsCollapsed(true)
+    }
+
+    // ------------------------------------------------------------------
     // 화면 구성
     // ------------------------------------------------------------------
 
@@ -244,10 +285,58 @@ class MainActivity : Activity() {
             Toast.makeText(this, R.string.poll_started, Toast.LENGTH_SHORT).show()
             refresh()
         }
-        findViewById<android.widget.Button>(R.id.btnHome).setOnClickListener { engine?.loadHome() }
-        findViewById<android.widget.Button>(R.id.btnCart).setOnClickListener { engine?.loadCart() }
-        findViewById<android.widget.Button>(R.id.btnBack).setOnClickListener { engine?.goBack() }
-        findViewById<android.widget.Button>(R.id.btnReload).setOnClickListener { engine?.reload() }
+        findViewById<android.widget.Button>(R.id.btnHome).setOnClickListener {
+            engine?.loadHome()
+            collapseSettingsForWeb()
+        }
+        findViewById<android.widget.Button>(R.id.btnCart).setOnClickListener {
+            engine?.loadCart()
+            collapseSettingsForWeb()
+        }
+        findViewById<android.widget.Button>(R.id.btnBack).setOnClickListener {
+            engine?.goBack()
+            collapseSettingsForWeb()
+        }
+        findViewById<android.widget.Button>(R.id.btnReload).setOnClickListener {
+            engine?.reload()
+            collapseSettingsForWeb()
+        }
+        // v2.14: 슬림 상단 바의 설정 패널 접기/펼치기, 하단 로그창 접기/펼치기
+        btnToggleSettings.setOnClickListener { applySettingsCollapsed(!settingsCollapsed) }
+        btnToggleLog.setOnClickListener { applyLogCollapsed(!logCollapsed) }
+        // v2.14: 한 줄 빠른 조작 바 (쿠팡 · 네이버 · 대한항공 · ← · ↻)
+        findViewById<android.widget.Button>(R.id.btnQuickCoupang).setOnClickListener {
+            engine?.loadHome()
+            collapseSettingsForWeb()
+        }
+        findViewById<android.widget.Button>(R.id.btnQuickNaver).setOnClickListener {
+            val target = engine
+            if (target == null) {
+                Toast.makeText(this, R.string.cookie_no_webview, Toast.LENGTH_SHORT).show()
+            } else {
+                BridgeState.log("네이버 쇼핑 홈 화면을 엽니다")
+                NaverWebEngine(target).loadHome()
+                collapseSettingsForWeb()
+            }
+        }
+        findViewById<android.widget.Button>(R.id.btnQuickKal).setOnClickListener {
+            val target = engine
+            if (target == null) {
+                Toast.makeText(this, R.string.cookie_no_webview, Toast.LENGTH_SHORT).show()
+            } else {
+                BridgeState.log("대한항공 홈 화면을 엽니다")
+                KoreanAirWebEngine(target).loadHome()
+                collapseSettingsForWeb()
+            }
+        }
+        findViewById<android.widget.Button>(R.id.btnQuickBack).setOnClickListener {
+            engine?.goBack()
+            collapseSettingsForWeb()
+        }
+        findViewById<android.widget.Button>(R.id.btnQuickReload).setOnClickListener {
+            engine?.reload()
+            collapseSettingsForWeb()
+        }
         // v2.1: 쿠키 초기화 — 한 번 누르면 Akamai 차단 쿠키만, 길게 누르면 전체 쿠키.
         findViewById<android.widget.Button>(R.id.btnCookies).setOnClickListener {
             BridgeState.log("쿠키 초기화(차단 쿠키) 시작")
@@ -272,6 +361,7 @@ class MainActivity : Activity() {
             } else {
                 BridgeState.log("네이버 로그인 화면을 엽니다 (직접 로그인 후 쇼핑 홈으로 돌아옵니다)")
                 NaverWebEngine(target).loadLogin()
+                collapseSettingsForWeb()
                 Toast.makeText(this, R.string.naver_login_started, Toast.LENGTH_LONG).show()
                 refresh()
             }
@@ -283,6 +373,7 @@ class MainActivity : Activity() {
             } else {
                 BridgeState.log("네이버 장바구니 화면을 엽니다(로그인 필요)")
                 NaverWebEngine(target).loadCart()
+                collapseSettingsForWeb()
             }
         }
         findViewById<android.widget.Button>(R.id.btnNaverStatus).setOnClickListener {
@@ -306,6 +397,7 @@ class MainActivity : Activity() {
             } else {
                 BridgeState.log("대한항공 로그인 화면을 엽니다 (직접 로그인)")
                 KoreanAirWebEngine(target).loadLogin()
+                collapseSettingsForWeb()
                 Toast.makeText(this, R.string.kal_login_started, Toast.LENGTH_LONG).show()
                 refresh()
             }
@@ -317,6 +409,7 @@ class MainActivity : Activity() {
             } else {
                 BridgeState.log("대한항공 홈 화면을 엽니다")
                 KoreanAirWebEngine(target).loadHome()
+                collapseSettingsForWeb()
             }
         }
         findViewById<android.widget.Button>(R.id.btnKalStatus).setOnClickListener {
@@ -534,6 +627,19 @@ class MainActivity : Activity() {
         }
 
         tvLog.text = BridgeState.logText()
+
+        // v2.14: 슬림 상단 바 상태 요약 — 버전 · FCM · 대한항공 한 줄
+        val fcmShort = when {
+            BridgeState.fcmRegistered -> getString(R.string.header_fcm_waiting)
+            BridgeState.fcmError != null -> getString(R.string.header_fcm_error)
+            else -> getString(R.string.header_fcm_checking)
+        }
+        val kalShort = when (BridgeState.kalLogin) {
+            true -> getString(R.string.header_kal_logged_in)
+            false -> getString(R.string.header_kal_logged_out)
+            null -> getString(R.string.header_kal_unknown)
+        }
+        tvHeaderSummary.text = getString(R.string.header_summary, BuildConfig.VERSION_NAME, fcmShort, kalShort)
     }
 
     /**

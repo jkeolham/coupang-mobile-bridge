@@ -10,5 +10,6 @@
     <color name="brand_dark">#FF8A1F1F</color>
     <color name="log_bg">#FF1B1D21</color>
     <color name="log_text">#FFD6E0EA</color>
+    <color name="log_button">#FF2E3238</color>
     <color name="white">#FFFFFFFF</color>
 </resources>

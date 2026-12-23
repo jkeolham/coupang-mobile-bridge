@@ -972,8 +972,8 @@ def test_v22_browser_disguise_source():
 
     gradle = open(os.path.join(ROOT, 'android-app/app/build.gradle.kts'), encoding='utf-8').read()
     check('androidx.webkit 의존성', 'androidx.webkit:webkit:1.11.0' in gradle, None)
-    check('versionName 2.13', 'versionName = "2.13"' in gradle, None)
-    check('versionCode 22', 'versionCode = 22' in gradle, None)
+    check('versionName 2.14', 'versionName = "2.14"' in gradle, None)
+    check('versionCode 23', 'versionCode = 23' in gradle, None)
 
     raw = ('Mozilla/5.0 (Linux; Android 14; SM-F966N Build/UP1A.231005.007; wv) '
            'AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/130.0.0.0 Mobile Safari/537.36')
@@ -1122,8 +1122,8 @@ def test_v23_product_landing_and_budget_source():
     check('예산 부족 시 시작 안 함', 'remaining < MIN_JOB_MS' in jr, None)
 
     gradle = open(os.path.join(ROOT, 'android-app/app/build.gradle.kts'), encoding='utf-8').read()
-    check('versionName 2.13', 'versionName = "2.13"' in gradle, None)
-    check('versionCode 22', 'versionCode = 22' in gradle, None)
+    check('versionName 2.14', 'versionName = "2.14"' in gradle, None)
+    check('versionCode 23', 'versionCode = 23' in gradle, None)
 
 
 # ---------------------------------------------------------------------------
@@ -1190,8 +1190,8 @@ def test_v24_push_worker_source():
     check('작업 알림 문구', 'worker_notification_title' in strings and 'worker_channel_name' in strings, None)
 
     gradle = open(os.path.join(ROOT, 'android-app/app/build.gradle.kts'), encoding='utf-8').read()
-    check('versionName 2.13', 'versionName = "2.13"' in gradle, None)
-    check('versionCode 22', 'versionCode = 22' in gradle, None)
+    check('versionName 2.14', 'versionName = "2.14"' in gradle, None)
+    check('versionCode 23', 'versionCode = 23' in gradle, None)
 
 
 def test_v24_chrome_error_detection_source():
@@ -1902,8 +1902,75 @@ def test_v212_source():
     check('카드 클릭 생략(옵션 번호)', '옵션 번호 지정 → 화면 내 카드 클릭 생략' in kt, None)
     check('PRODUCT_LINK_JS 옵션 키', '_ITEM_KEY_' in kt, None)
     gradle = open(os.path.join(ROOT, 'android-app/app/build.gradle.kts'), encoding='utf-8').read()
-    check('versionCode 22', 'versionCode = 22' in gradle, None)
-    check('versionName 2.13 (gradle)', 'versionName = "2.13"' in gradle, None)
+    check('versionCode 23', 'versionCode = 23' in gradle, None)
+    check('versionName 2.14 (gradle)', 'versionName = "2.14"' in gradle, None)
+
+
+def test_v214_collapsible_ui_source():
+    print('[83] v2.14 슬림 상단 바·설정 패널 접기/스크롤·하단 로그 접기 (기존 버튼 ID 보존)')
+    SRC = os.path.join(ROOT, 'android-app/app/src/main/java/com/hoeunworks/coupangbridge')
+    act = open(os.path.join(SRC, 'MainActivity.kt'), encoding='utf-8').read()
+    lay = open(os.path.join(ROOT, 'android-app/app/src/main/res/layout/activity_main.xml'), encoding='utf-8').read()
+    strings = open(os.path.join(ROOT, 'android-app/app/src/main/res/values/strings.xml'), encoding='utf-8').read()
+    prefs = open(os.path.join(SRC, 'Prefs.kt'), encoding='utf-8').read()
+    scroll = open(os.path.join(SRC, 'MaxHeightScrollView.kt'), encoding='utf-8').read()
+
+    # 슬림 상단 바 + 1줄 빠른 조작 바
+    check('레이아웃: 슬림 상단 상태 요약 tvHeaderSummary', 'android:id="@+id/tvHeaderSummary"' in lay, None)
+    check('레이아웃: 설정 토글 버튼 btnToggleSettings', 'android:id="@+id/btnToggleSettings"' in lay, None)
+    check('레이아웃: 빠른 조작 바 5버튼', all(x in lay for x in
+          ['btnQuickCoupang', 'btnQuickNaver', 'btnQuickKal', 'btnQuickBack', 'btnQuickReload']), None)
+    check('레이아웃: 설정 패널은 MaxHeightScrollView 안으로',
+          '<com.hoeunworks.coupangbridge.MaxHeightScrollView' in lay and 'android:id="@+id/settingsScroll"' in lay
+          and 'android:id="@+id/settingsPanel"' in lay, None)
+    check('레이아웃: 설정 패널 기본 숨김(gone)',
+          re.search(r'android:id="@\+id/settingsScroll"[^>]*android:visibility="gone"', lay, re.S) is not None, None)
+    check('레이아웃: 로그 토글 btnToggleLog + tvLog 기본 숨김',
+          'android:id="@+id/btnToggleLog"' in lay and 'android:id="@+id/tvLog"' in lay
+          and re.search(r'android:id="@\+id/tvLog"[^>]*android:visibility="gone"', lay, re.S) is not None, None)
+    check('레이아웃: 기존 버튼 ID 전부 보존', all(x in lay for x in
+          ['swServer', 'tvVersion', 'tvState', 'tvFcm', 'btnFcmRetry', 'tvPush', 'tvScript', 'btnScript',
+           'btnPollNow', 'tvIp', 'btnRefreshIp', 'tvToken', 'btnCopyToken', 'btnHome', 'btnCart', 'btnBack',
+           'btnReload', 'btnNaverLogin', 'btnNaverCart', 'btnNaverStatus', 'tvNaver', 'btnKalLogin',
+           'btnKalHome', 'btnKalStatus', 'tvKal', 'btnSettings', 'btnClearLog', 'btnCookies', 'tvUpdate',
+           'btnUpdate', 'webContainer']), None)
+    check('MaxHeightScrollView: 화면 높이 50% 제한', 'maxHeightRatio: Float = 0.50f' in scroll
+          and 'override fun onMeasure' in scroll and 'MeasureSpec.AT_MOST' in scroll, None)
+
+    # 문구
+    check('문구: 설정 ▾ / 접기 ▴ / 로그 ▾ / 로그 숨김', all(x in strings for x in
+          ['>설정 ▾<', '>접기 ▴<', '>로그 ▾<', '>로그 숨김<']), None)
+    check('문구: 헤더 상태 요약 형식', 'name="header_summary">v%1$s · %2$s · %3$s' in strings, None)
+
+    # SharedPreferences 접힘 상태 (기본 = 접힘)
+    check('Prefs: settings_collapsed 기본 true', 'KEY_SETTINGS_COLLAPSED = "settings_collapsed"' in prefs
+          and 'getBoolean(KEY_SETTINGS_COLLAPSED, true)' in prefs, None)
+    check('Prefs: log_collapsed 기본 true', 'KEY_LOG_COLLAPSED = "log_collapsed"' in prefs
+          and 'getBoolean(KEY_LOG_COLLAPSED, true)' in prefs, None)
+    check('Prefs: 저장 함수', 'fun setSettingsCollapsed(' in prefs and 'fun setLogCollapsed(' in prefs, None)
+
+    # MainActivity 동작 연결
+    check('MainActivity: 복원(저장값) + 기본 접힘 적용',
+          'applySettingsCollapsed(Prefs.settingsCollapsed(this), save = false)' in act
+          and 'applyLogCollapsed(Prefs.logCollapsed(this), save = false)' in act, None)
+    check('MainActivity: 토글 VISIBLE/GONE + Prefs 저장',
+          'applySettingsCollapsed(!settingsCollapsed)' in act and 'applyLogCollapsed(!logCollapsed)' in act
+          and 'settingsScroll.visibility = if (collapsed) View.GONE else View.VISIBLE' in act
+          and 'tvLog.visibility = if (collapsed) View.GONE else View.VISIBLE' in act
+          and 'Prefs.setSettingsCollapsed(this, collapsed)' in act
+          and 'Prefs.setLogCollapsed(this, collapsed)' in act, None)
+    check('MainActivity: 토글 문구 전환', 'R.string.settings_show' in act and 'R.string.settings_hide' in act
+          and 'R.string.log_show' in act and 'R.string.log_hide' in act, None)
+    check('MainActivity: 빠른 조작 바 동작', all(x in act for x in
+          ['R.id.btnQuickCoupang', 'R.id.btnQuickNaver', 'R.id.btnQuickKal',
+           'R.id.btnQuickBack', 'R.id.btnQuickReload'])
+          and 'NaverWebEngine(target).loadHome()' in act
+          and 'KoreanAirWebEngine(target).loadHome()' in act, None)
+    check('MainActivity: 페이지 열 때 설정 자동 접힘', 'private fun collapseSettingsForWeb()' in act
+          and act.count('collapseSettingsForWeb()') >= 10, None)
+    check('MainActivity: 헤더 요약 갱신', 'tvHeaderSummary.text = getString(R.string.header_summary' in act
+          and 'R.string.header_fcm_waiting' in act and 'R.string.header_kal_logged_in' in act, None)
+    check('MainActivity: 로그 지우기 유지', 'R.id.btnClearLog' in act and 'BridgeState.clearLog()' in act, None)
 
 
 def main():
@@ -1991,6 +2058,7 @@ def main():
         test_v212_seller_entry_failure_candidates,
         test_v212_product_link_respects_item_key,
         test_v212_source,
+        test_v214_collapsible_ui_source,
     ]:
         try:
             fn()

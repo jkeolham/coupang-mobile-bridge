@@ -1,3 +1,40 @@
+# 빌드 메모 (2026-12-23 v2.14 슬림 상단 바·설정/로그 접기·스크롤 — 설정값 비운 공개 배포본)
+
+GitHub `v2.14` 릴리즈에 올린 **공개 배포본**. v2.13 과 같은 방식으로
+`android-app/local-script.properties` 만 비운 상태로 빌드한 뒤 원본으로 복원했습니다
+(백업: `/workspace/.android-build/local-script.properties.bak.v214`).
+
+- 변경: `activity_main.xml` — 슬림 상단 바(`tvHeaderSummary`·`btnToggleSettings`), 한 줄 빠른 조작 바
+  (`btnQuickCoupang`·`btnQuickNaver`·`btnQuickKal`·`btnQuickBack`·`btnQuickReload`), 설정 패널을
+  `MaxHeightScrollView`(`settingsScroll`, 최대 화면 높이 50%)로 감쌈(기본 `gone`), 하단 로그 토글
+  `btnToggleLog` 추가(`tvLog` 기본 `gone`). `MaxHeightScrollView.kt`(신규), `Prefs.kt`(`settings_collapsed`·
+  `log_collapsed`, 기본 `true`), `MainActivity.kt`(`applySettingsCollapsed`·`applyLogCollapsed`·
+  `collapseSettingsForWeb`·헤더 요약·빠른 조작 바), `strings.xml`·`colors.xml`(문구·`log_button`).
+  `versionCode` 22 → **23**, `versionName` "2.13" → **"2.14"**
+- 빌드: `local-script.properties` → `scriptUrl=` / `scriptToken=` (백업 후)
+  `gradle --no-daemon --console=plain --max-workers=2 -Dorg.gradle.jvmargs="-Xmx1536m -Dfile.encoding=UTF-8" -x lintVitalRelease assembleRelease assembleDebug`
+  → **BUILD SUCCESSFUL in 1m 23s** (unsigned 2,323,300B)
+- 서명: `zipalign -p -f 4` → `apksigner sign --ks /workspace/.android/debug.keystore --ks-key-alias androiddebugkey`
+  (인증서 SHA-256 `2d325673…3fa2`, v1.3~와 동일)
+- `apksigner verify` → `Verifies`(v2 true / v3 true), `aapt dump badging` → `versionCode='23' versionName='2.14'`
+- **비밀값 미포함 확인**: APK 안 dex·resources 에서 `script.google.com`·`coupang_8`·`AKfycb`·`BRIDGE_TOKEN` **0건**
+  (디버그 APK 도 같음)
+- **탑재 확인**: dex 에 `MaxHeightScrollView`(2) · `btnToggleSettings`(1) · `btnQuickCoupang`(1) ·
+  `btnToggleLog`(1) · `tvHeaderSummary`(1) · `settings_collapsed`(1) · `log_collapsed`(1) ·
+  `applySettingsCollapsed`(2) · `collapseSettingsForWeb`(1) · `2.14`(3) · `btnKalLogin`(1) ·
+  `btnNaverLogin`(1) · `btnClearLog`(1). resources.arsc 에 `설정 ▾`·`접기 ▴`·`로그 ▾`·`로그 숨김`·`요청 로그`·
+  `v%1$s · %2$s · %3$s`
+- 결과물: `downloads/coupang-bridge-v2.14.apk` (2,343,331B, md5 `049c2ffb3d33fa884ca8313413b719a1`,
+  sha256 `87cece60e7994c9d8b38a8f2ad96ebe8ad6d7e3bb8665502c26da1dd1346dbab`),
+  `downloads/coupang-bridge-v2.14-debug.apk` (2,951,913B, md5 `2bb6737fbd0ccf79f7119d0ad90f1be5`)
+- 릴리즈 에셋 이름: `coupang-bridge-v2.14.apk` → https://github.com/jkeolham/coupang-mobile-bridge/releases/download/v2.14/coupang-bridge-v2.14.apk
+- 회귀 시험: 쿠팡 **83개 시나리오 555검사 통과 / 실패 0**(v2.14 UI 검사 20개 추가), 네이버 **30개 시나리오 206검사 통과 / 실패 0**,
+  대한항공 **199검사 통과 / 실패 0**, Apps Script **39/39**
+- ⚠ 설정값 주의: 공개본은 기본 URL·토큰이 비어 있습니다. 앱 `[스크립트]` 저장 이력이 없는 기기는 설치 후 한 번 넣어야 합니다.
+- ⚠ v2.13 → v2.14 덮어쓰기 후에는 설정 패널이 기본 접힘 상태로 시작합니다. 상단 바 오른쪽의 `설정 ▾` 버튼을 누르면 기존 버튼이 모두 나옵니다.
+
+---
+
 # 빌드 메모 (2026-12-23 v2.13 대한항공 브리지 추가 — 설정값 비운 공개 배포본)
 
 GitHub `v2.13` 릴리즈에 올린 **공개 배포본**. v2.12 와 같은 방식으로
