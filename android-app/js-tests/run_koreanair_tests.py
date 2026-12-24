@@ -668,8 +668,8 @@ def test_sources():
     check('Code.gs: kal 요약(needs_confirm·ticketed)', "kind === 'kal_issue'" in gs and 'ticketed: !!r.ticketed' in gs)
 
     gradle = read(GRADLE)
-    check('versionName 2.14', 'versionName = "2.14"' in gradle, None)
-    check('versionCode 23', 'versionCode = 23' in gradle, None)
+    check('versionName 2.15', 'versionName = "2.15"' in gradle, None)
+    check('versionCode 24', 'versionCode = 24' in gradle, None)
 
     client = read(CLIENT)
     for cmd in ('kal-status', 'kal-search', 'kal-mileage', 'kal-reservations',
@@ -694,6 +694,56 @@ def test_sources():
     check('CLI: 정상 payload 통과', mod.sensitive_key_in({'flight_no': 'KE703', 'contact': {'phone': '1'}}) is None)
 
 
+
+def test_v215_blank_blocked_guards():
+    print('[K12] v2.15: about:blank 게이트·403 차단·빈 예약·회원 파싱')
+    # about:blank 는 어떤 게이트도 통과하지 못합니다.
+    ctx_blank = make_ctx('<html><body></body></html>', 'about:blank')
+    for kind in ['any', 'booking', 'booking_form', 'login', 'reservation']:
+        check('blank 게이트 0 (%s)' % kind, ctx_blank.eval(gate_js(kind)) == 0, kind)
+    # 타 사이트도 통과하지 못합니다.
+    ctx_other = make_ctx('<html><body><input name="x"></body></html>', 'https://example.com/booking/search')
+    check('타 사이트 any 게이트 0', ctx_other.eval(gate_js('any')) == 0, None)
+    # 403 Access Denied: 게이트는 착지로 판정(호출 쪽이 차단으로 보고) + BLOCKED 판정 true
+    denied = ('<html><head><title>Access Denied</title></head><body>'
+              '<h1>Access Denied</h1><p>You don\'t have permission to access '
+              'http://www.koreanair.com/booking/search on this server.</p>'
+              '<p>Reference #18.1234abcd.1700000000.5678ef90</p></body></html>')
+    ctx403 = make_ctx(denied, 'https://www.koreanair.com/booking/search?bookingType=A&gnb=true')
+    check('403 booking 게이트 착지 1', ctx403.eval(gate_js('booking')) == 1, None)
+    out403 = run(ctx403, js_from_kal('KAL_BLOCKED_JS'))
+    check('403 blocked true', out403.get('blocked') is True, out403)
+    diag403 = run(ctx403, js_from_kal('KAL_DIAG_JS'))
+    check('403 diag blocked true', diag403.get('blocked') is True, diag403)
+    # 정상 홈은 blocked false
+    ctx_home = make_ctx('<html><body><div>대한항공 항공권 예매 로그아웃</div></body></html>',
+                        'https://www.koreanair.com/')
+    check('홈 blocked false', run(ctx_home, js_from_kal('KAL_BLOCKED_JS')).get('blocked') is False, None)
+    check('홈 any 게이트 1', ctx_home.eval(gate_js('any')) == 1, None)
+    # 빈 예약 상태는 reservations_not_parsed 가 아니라 empty_state 로 구분합니다.
+    ctx_empty = make_ctx('<html><body><div>나의 여행</div><p>예정된 예약 내역이 없습니다.</p></body></html>',
+                         'https://www.koreanair.com/booking/book-and-manage')
+    out_empty = run(ctx_empty, js_from_kal('KAL_RESERVATIONS_JS'))
+    check('빈 예약 empty_state true', out_empty.get('empty_state') is True, out_empty)
+    check('빈 예약 count 0', out_empty.get('count') == 0, out_empty)
+    # 회원 등급 표기(등급: Morning Calm) 파싱
+    ctx_member = make_ctx(
+        '<html><body><div>로그아웃</div><div>홍길동님 환영합니다</div>'
+        '<div>스카이패스 회원번호 1234-5678-9012</div><div>회원 등급: Morning Calm</div></body></html>',
+        'https://www.koreanair.com/')
+    out_member = run(ctx_member, js_from_kal('KAL_STATUS_JS'))
+    check('등급 표기 파싱 Morning Calm', out_member.get('tier') == 'Morning Calm', out_member)
+    # Kotlin 쪽 가드 소스 검사
+    kt = read(KAL_KT)
+    check('Kotlin: ensureKalPage 가드', 'private fun ensureKalPage(' in kt, None)
+    check('Kotlin: access_denied_403 단계', 'access_denied_403' in kt, None)
+    check('Kotlin: 스냅샷 page_not_loaded/empty_page', 'page_not_loaded' in kt and 'empty_page' in kt, None)
+    check('Kotlin: 검색 홈 경유', '홈을 먼저 경유' in kt or '홈부터 열어' in kt, None)
+    check('Kotlin: navigate 착지 검증', 'navigation_failed' in kt, None)
+    check('Kotlin: no_reservations 구분', 'no_reservations' in kt, None)
+    check('Kotlin: member_not_parsed 경고', 'member_not_parsed' in kt, None)
+
+
 def main():
     for fn in [
         test_status_logged_in,
@@ -707,6 +757,7 @@ def main():
         test_click_and_agree,
         test_passenger_seat_snapshot,
         test_sources,
+        test_v215_blank_blocked_guards,
     ]:
         try:
             fn()
