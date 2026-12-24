@@ -972,8 +972,8 @@ def test_v22_browser_disguise_source():
 
     gradle = open(os.path.join(ROOT, 'android-app/app/build.gradle.kts'), encoding='utf-8').read()
     check('androidx.webkit 의존성', 'androidx.webkit:webkit:1.11.0' in gradle, None)
-    check('versionName 2.14', 'versionName = "2.14"' in gradle, None)
-    check('versionCode 23', 'versionCode = 23' in gradle, None)
+    check('versionName 2.15', 'versionName = "2.15"' in gradle, None)
+    check('versionCode 24', 'versionCode = 24' in gradle, None)
 
     raw = ('Mozilla/5.0 (Linux; Android 14; SM-F966N Build/UP1A.231005.007; wv) '
            'AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/130.0.0.0 Mobile Safari/537.36')
@@ -1122,8 +1122,8 @@ def test_v23_product_landing_and_budget_source():
     check('예산 부족 시 시작 안 함', 'remaining < MIN_JOB_MS' in jr, None)
 
     gradle = open(os.path.join(ROOT, 'android-app/app/build.gradle.kts'), encoding='utf-8').read()
-    check('versionName 2.14', 'versionName = "2.14"' in gradle, None)
-    check('versionCode 23', 'versionCode = 23' in gradle, None)
+    check('versionName 2.15', 'versionName = "2.15"' in gradle, None)
+    check('versionCode 24', 'versionCode = 24' in gradle, None)
 
 
 # ---------------------------------------------------------------------------
@@ -1190,8 +1190,8 @@ def test_v24_push_worker_source():
     check('작업 알림 문구', 'worker_notification_title' in strings and 'worker_channel_name' in strings, None)
 
     gradle = open(os.path.join(ROOT, 'android-app/app/build.gradle.kts'), encoding='utf-8').read()
-    check('versionName 2.14', 'versionName = "2.14"' in gradle, None)
-    check('versionCode 23', 'versionCode = 23' in gradle, None)
+    check('versionName 2.15', 'versionName = "2.15"' in gradle, None)
+    check('versionCode 24', 'versionCode = 24' in gradle, None)
 
 
 def test_v24_chrome_error_detection_source():
@@ -1902,8 +1902,8 @@ def test_v212_source():
     check('카드 클릭 생략(옵션 번호)', '옵션 번호 지정 → 화면 내 카드 클릭 생략' in kt, None)
     check('PRODUCT_LINK_JS 옵션 키', '_ITEM_KEY_' in kt, None)
     gradle = open(os.path.join(ROOT, 'android-app/app/build.gradle.kts'), encoding='utf-8').read()
-    check('versionCode 23', 'versionCode = 23' in gradle, None)
-    check('versionName 2.14 (gradle)', 'versionName = "2.14"' in gradle, None)
+    check('versionCode 24', 'versionCode = 24' in gradle, None)
+    check('versionName 2.15 (gradle)', 'versionName = "2.15"' in gradle, None)
 
 
 def test_v214_collapsible_ui_source():

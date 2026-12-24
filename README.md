@@ -24,7 +24,7 @@
 - **결제 자동화 없음**: 검색 / 상품 상세 / 장바구니 담기까지만. 결제는 폰에서 직접.
 - **AI 개입 없음**: 큐에 쌓인 JSON 작업을 그대로 옮기는 얇은 중계만 있습니다.
 
-**앱 버전: v2.14** (`versionCode` 23) — 앱 화면 상단과 알림 제목, `GET /health` 의 `version` 필드에 같은 값이 나옵니다.
+**앱 버전: v2.15** (`versionCode` 24) — 앱 화면 상단과 알림 제목, `GET /health` 의 `version` 필드에 같은 값이 나옵니다.
 쿠팡 + **네이버 쇼핑(스마트스토어·브랜드스토어)** + **대한항공 예약·발권** 을 한 앱·한 큐로 처리합니다.
 
 > 빌드 규칙(2026-12-12 사용자 지시): **사소한 수정이라도 빌드할 때마다 `versionName`·`versionCode` 를 올립니다.**
@@ -294,6 +294,32 @@ python3 may-client/coupang_bridge.py product 9747895127 --site naver --store non
 - Apps Script: `python3 apps-script/tests/queue_test.py` → **29/29 통과**(서버 변경 없음 — 재배포 불필요)
 - APK: `coupang-bridge-v2.7.apk` (2,249,067B, md5 `95ec3acd95e8515cefe9f79e541c11fc`), `apksigner verify` → `Verifies` (v2·v3 true),
   인증서 SHA-256 `2d32567331866b6d72208178f015add12e05ac7d6a9797517e59cf55ebf13fa2` (v1.3~v2.6과 동일 키 — 덮어쓰기 설치 가능)
+
+---
+
+## v2.15 — 대한항공 about:blank·403 차단 가드 (2026-12-24)
+
+실측(2026-12-24)에서 `kal_dom_snapshot` 이 `url=about:blank, body_text_len=0` 을 `ok=true` 로 돌려주고,
+`kal_search` 가 `/booking/search` 딥링크 403(Akamai) 뒤 `search_form_not_filled` 로 실패하던 문제를 고쳤습니다.
+
+- **게이트 정정**: `KAL_NAV_GATE_JS` 의 `any` 게이트가 about:blank/타 사이트를 준비 완료로 통과시키던 것을
+  대한항공 도메인일 때만 통과하도록 바꿨습니다. 차단 화면은 착지로 판정해 호출 쪽이 즉시 보고합니다.
+- **KAL 페이지 보장 가드**(`ensureKalPage`): `kal_status`·`kal_dom_snapshot`(url 없음)은 빈 화면이면 홈을
+  먼저 열어 착지를 확인하고, 그래도 안 되면 `page_not_loaded`/`empty_page` 오류로 정직하게 실패합니다.
+- **검색 홈 경유**: `kal_search` 는 빈 화면/차단 상태면 홈을 먼저 경유한 뒤 예약 검색으로 이동하고,
+  403 이면 딥링크를 반복 호출하지 않고 `access_denied_403` 으로 보고합니다(`diag.blocked` 포함).
+- **navigate 착지 검증**: 고정 900ms 대기 후 무조건 ok 였던 `kal_navigate` 가 실제 착지 URL 을 확인해
+  `current_url`·`navigation_failed`·`access_denied_403` 을 구분해 돌려줍니다.
+- **예약/회원 파싱 정비**: 예약 없음(`no_reservations`)과 파싱 실패(`reservations_not_parsed`)를 구분하고,
+  로그인 상태인데 회원명/스카이패스/등급이 비면 `parse_warning=member_not_parsed` 를 남깁니다.
+  등급 표기(`회원 등급: Morning Calm`)와 회원명 후보 필터도 보강했습니다.
+
+### 검증 (v2.15)
+
+- 대한항공 회귀: 220검사 통과 / 실패 0 (v2.15 blank·403·빈 예약·회원 파싱 검사 21개 추가)
+- 쿠팡 회귀: 555검사 통과 / 실패 0 · 네이버 회귀: 206검사 통과 / 실패 0
+- 빌드: `assembleDebug` BUILD SUCCESSFUL, `versionCode='24' versionName='2.15'`
+  (로컬 검증용 더미 `google-services.json` 사용 후 제거, 릴리즈 서명·배포는 별도)
 
 ---
 

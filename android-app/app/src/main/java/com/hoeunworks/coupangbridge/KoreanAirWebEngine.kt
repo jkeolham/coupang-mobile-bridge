@@ -168,10 +168,12 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
             val deadline = SystemClock.elapsedRealtime() + timeoutMs
             callDeadline = deadline
             try {
-                if (!currentUrl().lowercase().contains("koreanair.com")) {
-                    loadAndWait(HOME_URL, kalGateJs("any"), kalGateJs("any"),
-                        minOf(12_000L, remaining(deadline)))
+                // v2.15: about:blank/타 사이트면 홈을 먼저 열어 KAL 페이지임을 보장합니다.
+                if (!ensureKalPage(deadline)) {
+                    return@withLock error("kal_status", "page_not_loaded", started,
+                        "대한항공 홈을 열지 못했습니다(현재: " + currentUrl() + ").")
                 }
+                if (isBlockedPage()) return@withLock blockedError("kal_status", started)
                 val state = evalJson(KAL_PAGE_STATE_JS) ?: JSONObject()
                 val info = evalJson(KAL_STATUS_JS) ?: JSONObject()
                 val cookies = KalAuth.cookieSummary()
@@ -223,6 +225,9 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
                 out.put("current_url", href)
                 out.put("title", info.optString("title").ifBlank { state.optString("title") })
                 out.put("login_evidence", evidence)
+                out.put("parse_warning", if (logged == true &&
+                    (memberMasked.isBlank() || skypassMasked.isBlank() || tier.isBlank()))
+                    "member_not_parsed" else "")
                 out.put("cookie_count", cookies.optInt("cookie_count"))
                 out.put("cookie_hint_count", cookies.optInt("hint_count"))
                 out.put("cookie_hosts", cookies.optJSONArray("host_names") ?: JSONArray())
@@ -280,6 +285,7 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
             try {
                 lastTargetLabel = "my-mileage"
                 loadAndWait(MILEAGE_URL, kalGateJs("any"), kalGateJs("any"), minOf(15_000L, remaining(deadline)))
+                if (isBlockedPage()) return@withLock blockedError("kal_mileage", started)
                 if (isLoginUrl(currentUrl())) return@withLock loginRequired("kal_mileage", started, "대한항공 로그인이 필요합니다. 앱 화면의 '대한항공 로그인'을 눌러 한 번 로그인해 주세요.")
                 if (isErrorPage()) {
                     val (ok2, retried) = retryOnNetworkError {
@@ -343,6 +349,7 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
                 if (pnr.isNotBlank()) {
                     // 비회원 예약 조회: 예약번호 + 출발일 + 탑승객 이름
                     loadAndWait(RESERVATION_SEARCH_URL, kalGateJs("any"), kalGateJs("any"), minOf(15_000L, remaining(deadline)))
+                    if (isBlockedPage()) return@withLock blockedError("kal_reservations", started)
                     if (isErrorPage()) return@withLock networkError("kal_reservations", started, false, pnr)
                     val until = SystemClock.elapsedRealtime() + minOf(FORM_WAIT_MS, timeoutLeft(deadline))
                     while (SystemClock.elapsedRealtime() < until) {
@@ -369,6 +376,7 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
                 } else {
                     // 회원: 예약 및 관리 → 나의 여행
                     loadAndWait(BOOK_AND_MANAGE_URL, kalGateJs("any"), kalGateJs("any"), minOf(15_000L, remaining(deadline)))
+                    if (isBlockedPage()) return@withLock blockedError("kal_reservations", started)
                     if (isLoginUrl(currentUrl())) return@withLock loginRequired("kal_reservations", started, "대한항공 로그인이 필요합니다. 앱 화면의 '대한항공 로그인'을 눌러 한 번 로그인해 주세요.")
                     if (isErrorPage()) return@withLock networkError("kal_reservations", started, false)
                     sleepQuietly(900L)
@@ -406,7 +414,12 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
                 out.put("reservations", masked)
                 out.put("pnrs_found", js.optJSONArray("pnrs_found") ?: JSONArray())
                 out.put("etickets_found", js.optJSONArray("etickets_found") ?: JSONArray())
-                out.put("parse_warning", if (masked.length() == 0) "reservations_not_parsed" else "")
+                out.put("empty_state", js.optBoolean("empty_state"))
+                out.put("parse_warning", when {
+                    masked.length() > 0 -> ""
+                    js.optBoolean("empty_state") -> "no_reservations"
+                    else -> "reservations_not_parsed"
+                })
                 out.put("url", currentUrl())
                 out.put("elapsed_ms", elapsed(started))
                 out.put("diag", diagJson("reservations", started))
@@ -577,17 +590,26 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
                             Log.w(TAG, "대한항공 화면 $action 실패: " + e.message)
                         }
                     }
-                    sleepQuietly(700L)
+                    // v2.15: 착지를 기다려 실제 URL 로 보고합니다(고정 대기 후 무조건 ok 금지).
+                    val until = SystemClock.elapsedRealtime() + minOf(4_000L, timeoutMs)
+                    while (SystemClock.elapsedRealtime() < until) {
+                        if (isOnKalPage() && isReadyNow(kalGateJs("any"))) break
+                        sleepQuietly(WAIT_POLL_MS)
+                    }
                 } finally {
                     host.endWork()
                 }
             }
+            if (isBlockedPage()) return blockedError("kal_navigate", started)
+            val landed = currentUrl()
             val out = JSONObject()
-            out.put("ok", true)
+            out.put("ok", isOnKalPage())
             out.put("type", "kal_navigate")
             out.put("site", SITE)
             out.put("action", action)
-            out.put("url", currentUrl())
+            out.put("url", landed)
+            out.put("current_url", landed)
+            if (!isOnKalPage()) out.put("stage", "navigation_failed")
             out.put("elapsed_ms", elapsed(started))
             return out
         }
@@ -597,25 +619,28 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
         }
         gate.withLock {
             host.beginWork("대한항공 화면 이동")
+            val deadline = SystemClock.elapsedRealtime() + timeoutMs
+            callDeadline = deadline
             try {
-                main.post {
-                    try {
-                        webView().loadUrl(url)
-                    } catch (e: Exception) {
-                        Log.w(TAG, "대한항공 loadUrl 실패: " + e.message)
-                    }
-                }
-                sleepQuietly(900L)
+                // v2.15: 고정 900ms 대기가 아니라 착지(KAL 페이지+준비)까지 기다립니다.
+                loadAndWait(url, kalGateJs("any"), kalGateJs("any"), minOf(12_000L, remaining(deadline)))
             } finally {
+                callDeadline = Long.MAX_VALUE
                 host.endWork()
             }
         }
+        if (isBlockedPage()) return blockedError("kal_navigate", started)
+        val landed = currentUrl()
         val out = JSONObject()
-        out.put("ok", true)
+        out.put("ok", isOnKalPage())
         out.put("type", "kal_navigate")
         out.put("site", SITE)
         out.put("url", url)
-        out.put("current_url", currentUrl())
+        out.put("current_url", landed)
+        if (!isOnKalPage()) {
+            out.put("stage", "navigation_failed")
+            out.put("message", "대한항공 화면으로 이동하지 못했습니다(현재: " + landed + ").")
+        }
         out.put("elapsed_ms", elapsed(started))
         return out
     }
@@ -638,12 +663,24 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
                         return@withLock error("kal_dom_snapshot", "bad_host", started, "대한항공 도메인만 열 수 있습니다: " + url)
                     }
                     loadAndWait(url, kalGateJs("any"), kalGateJs("any"), minOf(15_000L, remaining(deadline)))
+                } else if (!ensureKalPage(deadline)) {
+                    // v2.15: url 이 없으면 about:blank 를 ok 로 돌려주지 않습니다.
+                    return@withLock error("kal_dom_snapshot", "page_not_loaded", started,
+                        "대한항공 페이지가 열려 있지 않아 스냅샷을 찍을 수 없습니다(현재: " + currentUrl() + "). url 을 지정하거나 kal_navigate 로 먼저 이동해 주세요.")
                 }
+                if (isBlockedPage()) return@withLock blockedError("kal_dom_snapshot", started)
                 val js = KAL_DOM_SNAPSHOT_JS
                     .replace("__SELECTOR__", if (selector.isBlank()) "\"\"" else jsLiteral(selector))
                     .replace("__LIMIT__", limit.toString())
                 val snap = evalJson(js)
                     ?: return@withLock error("kal_dom_snapshot", "parse_failed", started, "화면 스냅샷을 읽지 못했습니다.")
+                val snapUrl = snap.optString("url")
+                if (snapUrl.isBlank() || snapUrl.startsWith("about:") || snap.optInt("body_text_len") == 0) {
+                    val o = error("kal_dom_snapshot", "empty_page", started,
+                        "빈 화면이라 스냅샷 내용이 없습니다(현재: " + snapUrl + ").")
+                    o.put("diag", diagJson("empty_page", started))
+                    return@withLock o
+                }
                 snap.put("ok", true)
                 snap.put("type", "kal_dom_snapshot")
                 snap.put("site", SITE)
@@ -754,17 +791,24 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
 
         val bookingUrl = buildBookingUrl(award)
         lastTargetLabel = origin + "-" + destination
+        // v2.15: /booking/search 딥링크를 곧장 때리지 않고 홈을 먼저 경유합니다.
+        // about:blank/타 사이트/차단 화면이면 홈부터 열어 세션·센서를 데운 뒤 이동합니다.
+        if (!isOnKalPage() || isBlockedPage()) {
+            loadAndWait(HOME_URL, kalGateJs("any"), kalGateJs("any"), minOf(12_000L, remaining(deadline)))
+            if (isBlockedPage()) return blockedError("kal_search", started)
+            if (!isOnKalPage()) {
+                return error("kal_search", "page_not_loaded", started,
+                    "대한항공 홈을 열지 못해 검색을 시작할 수 없습니다(현재: " + currentUrl() + ").")
+            }
+        }
         loadAndWait(bookingUrl, kalGateJs("booking"), kalGateJs("booking"), minOf(12_000L, remaining(deadline)))
+        if (isBlockedPage()) return blockedError("kal_search", started)
         if (isLoginUrl(currentUrl())) {
             return loginRequired("kal_search", started, "대한항공 로그인이 필요합니다(보너스 항공권 검색은 로그인이 필요합니다).")
         }
         if (isErrorPage()) {
-            val (r2, retried) = retryOnNetworkError {
-                loadAndWait(bookingUrl, kalGateJs("booking"), kalGateJs("booking"), minOf(12_000L, remaining(deadline)))
-                !isErrorPage()
-            }
-            if (isErrorPage()) return networkError("kal_search", started, retried, origin + "-" + destination)
-            if (!r2 && isErrorPage()) return networkError("kal_search", started, retried, origin + "-" + destination)
+            // 실서버 직접 반복 호출 금지: 딥링크 재시도 없이 네트워크 오류로 보고합니다.
+            return networkError("kal_search", started, false, origin + "-" + destination)
         }
         if (isLoginUrl(currentUrl())) {
             return loginRequired("kal_search", started, "대한항공 로그인이 필요합니다(보너스 항공권 검색은 로그인이 필요합니다).")
@@ -773,9 +817,11 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
         // 검색 폼이 그려질 때까지 짧게 기다립니다.
         val formUntil = SystemClock.elapsedRealtime() + minOf(FORM_WAIT_MS, timeoutLeft(deadline))
         while (SystemClock.elapsedRealtime() < formUntil) {
+            if (isBlockedPage()) return blockedError("kal_search", started)
             if (isReadyNow(kalGateJs("booking_form"))) break
             sleepQuietly(WAIT_POLL_MS)
         }
+        if (isBlockedPage()) return blockedError("kal_search", started)
 
         val fillJs = KAL_SEARCH_FORM_JS
             .replace("__ORIGIN__", jsLiteral(origin))
@@ -1346,6 +1392,36 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
 
     private fun isErrorPage(): Boolean = currentUrl().startsWith(ERROR_PAGE_PREFIX)
 
+    /** 지금 WebView 가 대한항공 페이지인가(about:blank·타 사이트·오류 페이지 제외) */
+    private fun isOnKalPage(): Boolean {
+        val h = hostOf(currentUrl()) ?: return false
+        return h == "koreanair.com" || h.endsWith(".koreanair.com")
+    }
+
+    /** Akamai 등 차단(403 Access Denied) 화면인가 */
+    private fun isBlockedPage(): Boolean {
+        if (!isOnKalPage()) return false
+        return evalJson(KAL_BLOCKED_JS)?.optBoolean("blocked") == true
+    }
+
+    private fun blockedError(type: String, started: Long): JSONObject {
+        val o = error(type, "access_denied_403", started,
+            "대한항공이 접속을 차단했습니다(HTTP 403 Access Denied 추정). 잠시 뒤 홈 화면에서 다시 시도해 주세요.")
+        o.put("blocked", true)
+        o.put("diag", diagJson("access_denied_403", started))
+        return o
+    }
+
+    /**
+     * KAL 페이지 보장 가드(v2.15): about:blank/타 사이트면 홈을 열어 착지를 확인합니다.
+     * 이미 KAL 페이지면 그대로 둡니다(불필요한 재로드·실서버 호출 방지).
+     */
+    private fun ensureKalPage(deadline: Long): Boolean {
+        if (isOnKalPage()) return true
+        loadAndWait(HOME_URL, kalGateJs("any"), kalGateJs("any"), minOf(12_000L, remaining(deadline)))
+        return isOnKalPage()
+    }
+
     private fun isLoginUrl(u: String?): Boolean {
         val s = (u ?: "").lowercase()
         if (s.isEmpty()) return false
@@ -1398,6 +1474,7 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
         out.put("visible_buttons", js.optJSONArray("visible_buttons") ?: JSONArray())
         out.put("inputs", js.optJSONArray("inputs") ?: JSONArray())
         out.put("has_password", js.optBoolean("has_password"))
+        out.put("blocked", js.optBoolean("blocked"))
         out.put("iframes", js.optJSONArray("iframes") ?: JSONArray())
         out.put("ready_wait_ms", lastReadyWaitMs)
         out.put("elapsed_ms", elapsed(started))
@@ -1579,10 +1656,16 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
             var host = (href.match(/^https?:\/\/([^\/:?#]+)/i) || ['', ''])[1].toLowerCase();
             var onKal = host.indexOf('koreanair.com') >= 0;
             var kind = __KIND__;
+            // v2.15: about:blank/타 사이트는 어떤 kind 에서도 준비 완료가 아닙니다.
+            // (기존 any 게이트가 빈 화면을 즉시 통과시켜 스냅샷·상태가 빈 값으로 나갔습니다.)
+            if (!onKal) return 0;
+            var btext = (document.body && (document.body.innerText || document.body.textContent)) || '';
+            var blocked = /access denied|you don't have permission|akamai|reference\s*#\s*[0-9a-f.]+/i.test(
+              String(document.title || '') + ' ' + btext.slice(0, 2000));
+            if (blocked) return 1;
             if (kind === 'any') return 1;
             if (kind === 'login') return (path.indexOf('/login') >= 0 || path.indexOf('/signin') >= 0) ? 1 : 0;
             if (kind === 'booking') return path.indexOf('/booking/search') === 0 ? 1 : 0;
-            if (!onKal) return 0;
             if (kind === 'booking_form') {
               if (path.indexOf('/login') >= 0) return 1;
               try { return document.querySelectorAll('input').length > 0 ? 1 : 0; } catch (e) { return 0; }
@@ -1609,6 +1692,19 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
         })()
     """.trimIndent()
 
+    /** 차단(403 Access Denied/Akamai) 화면 판정 */
+    private val KAL_BLOCKED_JS = """
+        (function () {
+          try {
+            var body = (document.body ? (document.body.innerText || document.body.textContent) : '') || '';
+            var head = String(document.title || '') + ' ' + body.slice(0, 3000);
+            var blocked = /access denied|you don't have permission|akamai|reference\s*#\s*[0-9a-f.]+|접근이\s*차단|비정상적인\s*접근/i.test(head);
+            return JSON.stringify({ blocked: blocked, href: String(location.href || ''),
+              title: String(document.title || '').slice(0, 120), body_len: body.length });
+          } catch (e) { return JSON.stringify({ blocked: false, error: String(e) }); }
+        })()
+    """.trimIndent()
+
     /** 실패·진단용 요약: 주소·버튼 글자·입력칸 메타(값 없음)·비밀번호칸·iframe */
     private val KAL_DIAG_JS = """
         (function () {
@@ -1616,9 +1712,11 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
             function norm(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); }
             var out = { final_url: String(location.href || ''), title: String(document.title || '').slice(0, 120),
               ready_state: String(document.readyState || ''), body_text_len: 0,
-              visible_buttons: [], inputs: [], has_password: false, iframes: [] };
+              visible_buttons: [], inputs: [], has_password: false, iframes: [], blocked: false };
             var body = (document.body ? (document.body.innerText || document.body.textContent) : '');
             out.body_text_len = body.length;
+            out.blocked = /access denied|you don't have permission|akamai|reference\s*#\s*[0-9a-f.]+/i.test(
+              String(document.title || '') + ' ' + body.slice(0, 3000));
             var bs = [];
             try { bs = document.querySelectorAll('button, a, [role="button"], input[type="button"], input[type="submit"]'); } catch (e) {}
             for (var i = 0; i < bs.length && out.visible_buttons.length < 25; i++) {
@@ -1686,7 +1784,8 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
                 for (var k = 0; k < els.length && k < 30; k++) {
                   var cand = norm(els[k].innerText || els[k].textContent || '');
                   if (!cand || cand.length > 24) continue;
-                  if (/로그인|로그아웃|마일리지|예약|SKYPASS|스카이패스|장바구니|회원가입|Sign|Log/i.test(cand)) continue;
+                  if (/로그인|로그아웃|마일리지|예약|SKYPASS|스카이패스|장바구니|회원가입|Sign|Log|대한항공|고객센터|항공권|예매|조회|안내|서비스/i.test(cand)) continue;
+                  if (!/^[가-힣A-Za-z][가-힣A-Za-z\s.'-]{0,23}$/.test(cand)) continue;
                   out.member_name = cand; out.member_name_source = sels[s]; break;
                 }
               }
@@ -1694,7 +1793,8 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
             var sk = body.match(/(?:스카이패스|SKYPASS|회원\s*번호|회원번호|Member\s*No\.?)\D{0,12}(\d{2,4}[-\s]?\d{3,4}[-\s]?\d{2,4}|\d{8,16})/i) ||
                      body.match(/\b(\d{4}[-\s]\d{4}[-\s]\d{4})\b/);
             if (sk) { out.skypass_no = norm(sk[1]); out.skypass_source = 'regex'; }
-            var tm = body.match(/(Million\s*Miler|Morning\s*Calm\s*Premium|Morning\s*Calm|Elite\s*Plus|Elite|프레스티지|일등석|일반\s*회원)/i);
+            var tm = body.match(/(?:회원\s*등급|등급|Tier|Membership)\s*[:：]?\s*(Million\s*Miler|Morning\s*Calm\s*Premium|Morning\s*Calm|Elite\s*Plus|Elite|클럽\s*회원|일반\s*회원)/i) ||
+                     body.match(/(Million\s*Miler|Morning\s*Calm\s*Premium|Morning\s*Calm|Elite\s*Plus|Elite|클럽\s*회원|일반\s*회원)/i);
             if (tm) out.tier = norm(tm[1]);
             return JSON.stringify(out);
           } catch (e) { return JSON.stringify({ ok: false, error: String(e) }); }
@@ -2286,7 +2386,8 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
             var bodyRaw = (document.body ? (document.body.innerText || document.body.textContent) : '');
             var body = norm(bodyRaw);
             var out = { ok: true, href: String(location.href || ''), title: String(document.title || ''),
-              reservations: [], count: 0, pnrs_found: [], etickets_found: [], body_len: body.length };
+              reservations: [], count: 0, pnrs_found: [], etickets_found: [], body_len: body.length,
+              empty_state: /예약\s*(내역|하신\s*내역)?\s*(이|가)?\s*없|조회된\s*예약이\s*없|예정된\s*(여행|예약)이\s*없|no\s+(upcoming\s+)?(trips|reservations|bookings)/i.test(body) };
             var cards = [];
             try {
               var all = document.querySelectorAll('li, article, tr, div, section');
