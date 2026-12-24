@@ -668,8 +668,8 @@ def test_sources():
     check('Code.gs: kal 요약(needs_confirm·ticketed)', "kind === 'kal_issue'" in gs and 'ticketed: !!r.ticketed' in gs)
 
     gradle = read(GRADLE)
-    check('versionName 2.15', 'versionName = "2.15"' in gradle, None)
-    check('versionCode 24', 'versionCode = 24' in gradle, None)
+    check('versionName 2.16', 'versionName = "2.16"' in gradle, None)
+    check('versionCode 25', 'versionCode = 25' in gradle, None)
 
     client = read(CLIENT)
     for cmd in ('kal-status', 'kal-search', 'kal-mileage', 'kal-reservations',
@@ -744,6 +744,74 @@ def test_v215_blank_blocked_guards():
     check('Kotlin: member_not_parsed 경고', 'member_not_parsed' in kt, None)
 
 
+def test_v216_search_modal():
+    print('[K13] v2.16: 검색 폼 버튼·모달·달력 셀렉터, kal-status 로그인 풀림')
+    # 실측 구조 재현: 라디오 + 출발지/도착지/가는 날/좌석 등급 버튼 + 공항 모달 + 달력
+    html = """<html><head><title>항공권 예매 | 대한항공</title></head><body>
+    <header class="gnb"><a href="/login">로그인</a></header>
+    <div>항공권 예매 마일리지 예매</div>
+    <input type="radio" id="rdo-bookingType-rt" name="bookingType" value="RT">
+    <input type="radio" id="rdo-bookingType-ow" name="bookingType" value="OW">
+    <input type="radio" id="rdo-bookingType-mt" name="bookingType" value="MT">
+    <button>출발지</button><button>도착지</button>
+    <button>가는 날</button><button>탑승객</button><button>좌석 등급 모든 클래스</button>
+    <button>항공편 조회</button>
+    <div class="modal"><input placeholder="출발지 검색">
+    <ul><li><button>김포 GMP</button></li><li><button>제주 CJU</button></li></ul></div>
+    <div class="calendar"><div>2026년 12월</div><div>2027년 1월</div>
+    <table><tr>
+    <td class="ui-datepicker__td -available" aria-label="14일, 월요일">14</td>
+    <td class="ui-datepicker__td -disabled" aria-label="15일, 화요일 , 선택 불가능">15</td>
+    </tr></table><button>다음 달</button><button>확인</button></div>
+    <div class="cabin"><button>이코노미</button><button>프레스티지</button></div>
+    </body></html>"""
+    url = 'https://www.koreanair.com/booking/search?bookingType=A&gnb=true'
+    ctx = make_ctx(html, url)
+    check('booking_form 게이트 1 (버튼 구조)', ctx.eval(gate_js('booking_form')) == 1, None)
+    trip = run(ctx, js_from_kal('KAL_TRIP_JS').replace('__TRIP__', json.dumps('OW')))
+    check('편도 라디오 클릭', trip.get('clicked') is True and trip.get('id') == 'rdo-bookingType-ow', trip)
+    for field in ('origin', 'destination', 'depart', 'cabin'):
+        opened = run(ctx, js_from_kal('KAL_OPEN_FIELD_JS').replace('__FIELD__', json.dumps(field)))
+        check('필드 버튼 열기 ' + field, opened.get('clicked') is True, opened)
+    typed = run(ctx, js_from_kal('KAL_PICK_AIRPORT_JS')
+                .replace('__CODE__', json.dumps('GMP'))
+                .replace('__CITIES__', json.dumps(['김포', '서울'], ensure_ascii=False))
+                .replace('__MODE__', json.dumps('type')))
+    check('공항 모달 코드 입력', typed.get('typed') is True, typed)
+    pick = run(ctx, js_from_kal('KAL_PICK_AIRPORT_JS')
+               .replace('__CODE__', json.dumps('CJU'))
+               .replace('__CITIES__', json.dumps(['제주'], ensure_ascii=False))
+               .replace('__MODE__', json.dumps('pick')))
+    check('공항 목록 클릭 CJU', pick.get('clicked') is True and 'CJU' in (pick.get('label') or ''), pick)
+    date = run(ctx, js_from_kal('KAL_PICK_DATE_JS').replace('__DATE__', json.dumps('2026-12-14')))
+    check('달력 날짜 셀 클릭', date.get('clicked') is True, date)
+    far = run(ctx, js_from_kal('KAL_PICK_DATE_JS').replace('__DATE__', json.dumps('2027-09-14')))
+    check('먼 날짜는 다음 달 이동 필요', far.get('clicked') is False and far.get('need_nav') == 'next', far)
+    nav = run(ctx, js_from_kal('KAL_DATE_NAV_JS').replace('__NAV__', json.dumps('next')))
+    check('다음 달 버튼 클릭', nav.get('clicked') is True, nav)
+    cabin = run(ctx, js_from_kal('KAL_PICK_CABIN_JS').replace('__CABIN__', json.dumps('ECONOMY')))
+    check('좌석 등급 선택', cabin.get('clicked') is True, cabin)
+    confirm = run(ctx, js_from_kal('KAL_CONFIRM_MODAL_JS'))
+    check('모달 확인 클릭', confirm.get('clicked') is True, confirm)
+    # kal-status: 헤더 로그인 버튼이 있으면 본문 로그아웃 글자보다 우선해 로그인 풀림으로 판정
+    ctx_out = make_ctx('<html><body><header class="gnb"><a>로그인</a></header>'
+                       '<div>대한항공 로그아웃 안내</div></body></html>',
+                       'https://www.koreanair.com/')
+    out_status = run(ctx_out, js_from_kal('KAL_STATUS_JS'))
+    check('헤더 로그인 버튼 → logged_in false', out_status.get('logged_in') is False, out_status)
+    check('login_evidence header_login_button',
+          out_status.get('login_evidence') == 'header_login_button', out_status)
+    ctx_exp = make_ctx('<html><body><div>세션이 만료되었습니다. 다시 로그인해 주세요.</div></body></html>',
+                       'https://www.koreanair.com/')
+    out_exp = run(ctx_exp, js_from_kal('KAL_STATUS_JS'))
+    check('세션 만료 문구 → logged_in false', out_exp.get('logged_in') is False, out_exp)
+    kt = read(KAL_KT)
+    check('Kotlin: 모달 단계 fill.modal_steps', 'modal_steps' in kt, None)
+    check('Kotlin: pickAirportModal/pickDateModal', 'pickAirportModal' in kt and 'pickDateModal' in kt, None)
+    check('Kotlin: 조회 버튼 패턴', '항공편' in kt and '조회' in kt, None)
+
+
+
 def main():
     for fn in [
         test_status_logged_in,
@@ -758,6 +826,7 @@ def main():
         test_passenger_seat_snapshot,
         test_sources,
         test_v215_blank_blocked_guards,
+        test_v216_search_modal,
     ]:
         try:
             fn()
