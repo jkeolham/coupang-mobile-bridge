@@ -760,6 +760,147 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
         }
     }
 
+
+    /** 공항 코드 → 화면에 보이는 도시명 후보(모달 목록 클릭용) */
+    private fun kalCityNames(code: String): List<String> = when (code.uppercase()) {
+        "GMP" -> listOf("김포", "서울")
+        "ICN" -> listOf("인천", "서울")
+        "CJU" -> listOf("제주")
+        "PUS" -> listOf("부산", "김해")
+        "TAE" -> listOf("대구")
+        "KWJ" -> listOf("광주")
+        "RSU" -> listOf("여수")
+        "USN" -> listOf("울산")
+        "KPO" -> listOf("포항")
+        "HIN" -> listOf("진주", "사천")
+        "WJU" -> listOf("원주")
+        "YNY" -> listOf("양양")
+        "MWX" -> listOf("무안")
+        "CJJ" -> listOf("청주")
+        "KUV" -> listOf("군산")
+        "NRT" -> listOf("나리타", "도쿄")
+        "HND" -> listOf("하네다", "도쿄")
+        "KIX" -> listOf("간사이", "오사카")
+        "FUK" -> listOf("후쿠오카")
+        "NGO" -> listOf("나고야")
+        "CTS" -> listOf("삿포로")
+        "OKA" -> listOf("오키나와")
+        "PEK" -> listOf("베이징")
+        "PVG" -> listOf("상하이")
+        "HKG" -> listOf("홍콩")
+        "TPE" -> listOf("타이베이", "대만")
+        "BKK" -> listOf("방콕")
+        "SIN" -> listOf("싱가포르")
+        "HAN" -> listOf("하노이")
+        "SGN" -> listOf("호치민")
+        "DAD" -> listOf("다낭")
+        "MNL" -> listOf("마닐라")
+        "CEB" -> listOf("세부")
+        "KUL" -> listOf("쿠알라룸푸르")
+        "DPS" -> listOf("발리", "덴파사르")
+        "LAX" -> listOf("로스앤젤레스")
+        "SFO" -> listOf("샌프란시스코")
+        "JFK" -> listOf("뉴욕")
+        "ORD" -> listOf("시카고")
+        "ATL" -> listOf("애틀랜타")
+        "SEA" -> listOf("시애틀")
+        "HNL" -> listOf("호놀룰루")
+        "YVR" -> listOf("밴쿠버")
+        "YYZ" -> listOf("토론토")
+        "LHR" -> listOf("런던")
+        "CDG" -> listOf("파리")
+        "FRA" -> listOf("프랑크푸르트")
+        "SYD" -> listOf("시드니")
+        "AKL" -> listOf("오클랜드")
+        "GUM" -> listOf("괌")
+        "SPN" -> listOf("사이판")
+        else -> emptyList()
+    }
+
+    /** 출발지/도착지 버튼 → 검색 모달에서 코드·도시명으로 골라 클릭 */
+    private fun pickAirportModal(field: String, code: String, deadline: Long, steps: JSONArray): Boolean {
+        val open = evalJson(KAL_OPEN_FIELD_JS.replace("__FIELD__", jsLiteral(field)))
+        steps.put(JSONObject().put("step", "open_" + field).put("result", open ?: JSONObject.NULL))
+        if (open == null || !open.optBoolean("clicked")) return false
+        sleepQuietly(700L)
+        val cities = JSONArray(kalCityNames(code))
+        // 1차: 모달 검색칸에 코드 입력(목록 필터)
+        val typed = evalJson(
+            KAL_PICK_AIRPORT_JS.replace("__CODE__", jsLiteral(code))
+                .replace("__CITIES__", cities.toString())
+                .replace("__MODE__", jsLiteral("type"))
+        )
+        steps.put(JSONObject().put("step", "type_" + field).put("result", typed ?: JSONObject.NULL))
+        sleepQuietly(700L)
+        // 2차: 목록에서 코드/도시명 항목 클릭(없으면 도시명으로 재검색)
+        var pick = evalJson(
+            KAL_PICK_AIRPORT_JS.replace("__CODE__", jsLiteral(code))
+                .replace("__CITIES__", cities.toString())
+                .replace("__MODE__", jsLiteral("pick"))
+        )
+        steps.put(JSONObject().put("step", "pick_" + field).put("result", pick ?: JSONObject.NULL))
+        if (pick == null || !pick.optBoolean("clicked")) {
+            val city = kalCityNames(code).firstOrNull()
+            if (city != null && SystemClock.elapsedRealtime() < deadline) {
+                evalJson(
+                    KAL_PICK_AIRPORT_JS.replace("__CODE__", jsLiteral(city))
+                        .replace("__CITIES__", cities.toString())
+                        .replace("__MODE__", jsLiteral("type"))
+                )
+                sleepQuietly(700L)
+                pick = evalJson(
+                    KAL_PICK_AIRPORT_JS.replace("__CODE__", jsLiteral(code))
+                        .replace("__CITIES__", cities.toString())
+                        .replace("__MODE__", jsLiteral("pick"))
+                )
+                steps.put(JSONObject().put("step", "pick2_" + field).put("result", pick ?: JSONObject.NULL))
+            }
+        }
+        sleepQuietly(500L)
+        return pick?.optBoolean("clicked") == true
+    }
+
+    /** 가는 날/오는 날 버튼 → 달력 모달(ui-datepicker__td)에서 날짜 셀 클릭 */
+    private fun pickDateModal(field: String, date: String, deadline: Long, steps: JSONArray): Boolean {
+        val open = evalJson(KAL_OPEN_FIELD_JS.replace("__FIELD__", jsLiteral(field)))
+        steps.put(JSONObject().put("step", "open_" + field).put("result", open ?: JSONObject.NULL))
+        if (open == null || !open.optBoolean("clicked")) return false
+        sleepQuietly(700L)
+        // 달력은 두 달씩 보이므로, 목표 월이 보일 때까지 다음/이전 달을 눌러 이동합니다(최대 14회).
+        for (attempt in 0 until 14) {
+            if (SystemClock.elapsedRealtime() >= deadline) break
+            val r = evalJson(KAL_PICK_DATE_JS.replace("__DATE__", jsLiteral(date)))
+            steps.put(JSONObject().put("step", "date_" + field + "_" + attempt).put("result", r ?: JSONObject.NULL))
+            if (r != null && r.optBoolean("clicked")) {
+                sleepQuietly(500L)
+                // 확인 버튼이 있는 달력이면 눌러 닫습니다.
+                evalJson(KAL_CONFIRM_MODAL_JS)
+                sleepQuietly(400L)
+                return true
+            }
+            val nav = r?.optString("need_nav").orEmpty()
+            if (nav != "next" && nav != "prev") break
+            val moved = evalJson(KAL_DATE_NAV_JS.replace("__NAV__", jsLiteral(nav)))
+            if (moved == null || !moved.optBoolean("clicked")) break
+            sleepQuietly(500L)
+        }
+        return false
+    }
+
+    /** 좌석 등급 버튼 → 모달/목록에서 등급 선택 후 확인 */
+    private fun pickCabinModal(cabin: String, deadline: Long, steps: JSONArray): Boolean {
+        val open = evalJson(KAL_OPEN_FIELD_JS.replace("__FIELD__", jsLiteral("cabin")))
+        steps.put(JSONObject().put("step", "open_cabin").put("result", open ?: JSONObject.NULL))
+        if (open == null || !open.optBoolean("clicked")) return false
+        sleepQuietly(600L)
+        val pick = evalJson(KAL_PICK_CABIN_JS.replace("__CABIN__", jsLiteral(cabin)))
+        steps.put(JSONObject().put("step", "pick_cabin").put("result", pick ?: JSONObject.NULL))
+        sleepQuietly(400L)
+        evalJson(KAL_CONFIRM_MODAL_JS)
+        sleepQuietly(400L)
+        return pick?.optBoolean("clicked") == true
+    }
+
     private fun buildBookingUrl(award: Boolean): String =
         BOOKING_SEARCH_URL + "?bookingType=" + (if (award) "A" else "R") + "&gnb=true"
 
@@ -823,6 +964,8 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
         }
         if (isBlockedPage()) return blockedError("kal_search", started)
 
+        // v2.16: 버튼·모달·달력 구조를 단계별로 조작합니다(실측 스냅샷 2026-12-24).
+        // 기존 input 직접 채우기를 먼저 시도하고, 못 채운 항목만 모달 단계로 보완합니다.
         val fillJs = KAL_SEARCH_FORM_JS
             .replace("__ORIGIN__", jsLiteral(origin))
             .replace("__DEST__", jsLiteral(destination))
@@ -833,19 +976,42 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
             .replace("__CHILDREN__", children.toString())
             .replace("__INFANTS__", infants.toString())
             .replace("__CABIN__", jsLiteral(cabin))
-        val fill = evalJson(fillJs) ?: return error(
-            "kal_search", "search_form_eval_failed", started, "대한항공 검색 폼 스크립트를 실행하지 못했습니다."
-        )
+        val fill = evalJson(fillJs) ?: JSONObject()
+        val steps = JSONArray()
+        // 편도/왕복 라디오(id 실측: rdo-bookingType-ow/rt/mt)
+        evalJson(KAL_TRIP_JS.replace("__TRIP__", jsLiteral(trip)))?.let { steps.put(it) }
+        sleepQuietly(400L)
+        if (!fill.optBoolean("origin_input")) {
+            val ok = pickAirportModal("origin", origin, deadline, steps)
+            if (ok) fill.put("origin_input", true)
+        }
+        if (!fill.optBoolean("destination_input")) {
+            val ok = pickAirportModal("destination", destination, deadline, steps)
+            if (ok) fill.put("destination_input", true)
+        }
+        if (!fill.optBoolean("depart_input")) {
+            val ok = pickDateModal("depart", depart, deadline, steps)
+            if (ok) fill.put("depart_input", true)
+        }
+        if (trip == "RT" && ret.isNotBlank() && !fill.optBoolean("return_input")) {
+            val ok = pickDateModal("return", ret, deadline, steps)
+            if (ok) fill.put("return_input", true)
+        }
+        if (!fill.optBoolean("cabin")) {
+            val ok = pickCabinModal(cabin, deadline, steps)
+            if (ok) fill.put("cabin", true)
+        }
+        fill.put("modal_steps", steps)
         if (!fill.optBoolean("origin_input") || !fill.optBoolean("destination_input") || !fill.optBoolean("depart_input")) {
             val o = error("kal_search", "search_form_not_filled", started,
-                "대한항공 검색 폼 입력칸(출발지·도착지·출발일)을 채우지 못했습니다. kal_dom_snapshot 으로 화면 구조를 확인해 튜닝이 필요합니다.")
+                "대한항공 검색 폼(출발지·도착지·출발일)을 채우지 못했습니다. kal_dom_snapshot 으로 화면 구조를 확인해 튜닝이 필요합니다.")
             o.put("fill", fill)
             o.put("diag", diagJson("search_form_not_filled", started))
             return o
         }
 
         val submit = evalJson(clickTextJs(
-            listOf("항공편\\s*검색", "항공권\\s*검색", "^검색\$", "Search\\s*flights", "^Search\$"),
+            listOf("항공편\\s*조회", "항공편\\s*검색", "항공권\\s*검색", "조회하기", "^조회\$", "^검색\$", "Search\\s*flights", "^Search\$"),
             listOf("로그인", "Login", "예약\\s*조회", "취소", "Cancel")
         ))
         if (submit == null || !submit.optBoolean("clicked")) {
@@ -1623,7 +1789,8 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
               is_reservation: path.indexOf('reservation') >= 0 || path.indexOf('my-trip') >= 0 || /예약\s*(내역|조회|목록)/.test(head),
               is_mileage: path.indexOf('my-mileage') >= 0 || path.indexOf('mileage') >= 0,
               logged_in: null, login_hint: '' };
-            if (/로그아웃|Log\s*out|Sign\s*out/i.test(body)) { out.logged_in = true; out.login_hint = 'logout_text'; }
+            if (/세션이\s*만료|로그인이\s*필요합니다|다시\s*로그인/.test(body)) { out.logged_in = false; out.login_hint = 'session_expired_text'; }
+            else if (/로그아웃|Log\s*out|Sign\s*out/i.test(body)) { out.logged_in = true; out.login_hint = 'logout_text'; }
             else if (out.is_login) { out.logged_in = false; out.login_hint = 'login_page'; }
             return JSON.stringify(out);
           } catch (e) { return JSON.stringify({ ok: false, error: String(e) }); }
@@ -1668,7 +1835,14 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
             if (kind === 'booking') return path.indexOf('/booking/search') === 0 ? 1 : 0;
             if (kind === 'booking_form') {
               if (path.indexOf('/login') >= 0) return 1;
-              try { return document.querySelectorAll('input').length > 0 ? 1 : 0; } catch (e) { return 0; }
+              // v2.16 실측: 출발지·도착지·날짜는 input 이 아니라 버튼·모달·달력 구조입니다.
+              // 편도/왕복 라디오(rdo-bookingType-*)나 출발지 버튼 글자가 보이면 폼 준비로 봅니다.
+              try {
+                if (document.querySelector('#rdo-bookingType-ow, #rdo-bookingType-rt')) return 1;
+                if (document.querySelector('[class*="ui-datepicker"]')) return 1;
+                if (/출발지|가는\s*날/.test(btext.slice(0, 6000))) return 1;
+                return document.querySelectorAll('input').length > 0 ? 1 : 0;
+              } catch (e) { return 0; }
             }
             if (kind === 'flight') {
               return (path.indexOf('/booking/select-flight') === 0 || path.indexOf('/booking/select-award-flight') === 0) ? 1 : 0;
@@ -1756,18 +1930,36 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
             var body = norm(document.body ? (document.body.innerText || document.body.textContent) : '');
             var out = { ok: true, href: String(location.href || ''), title: String(document.title || ''),
               body_len: body.length, logged_in: null, login_evidence: '',
-              logout_text: false, login_text: false,
+              logout_text: false, login_text: false, header_login_button: false, logout_button: false,
               member_name: '', member_name_source: '', skypass_no: '', skypass_source: '', tier: '' };
             var btns = [];
             try { btns = document.querySelectorAll('a, button, [role="button"]'); } catch (e) {}
             for (var i = 0; i < btns.length; i++) {
               var t = norm(btns[i].innerText || btns[i].textContent || '');
-              if (/^(로그아웃|Log\s*out|Sign\s*out)/i.test(t) && t.length <= 12) out.logout_text = true;
+              if (/^(로그아웃|Log\s*out|Sign\s*out)/i.test(t) && t.length <= 12) { out.logout_text = true; out.logout_button = true; }
               if (/^(로그인|Sign\s*in|Log\s*in)/i.test(t) && t.length <= 14) out.login_text = true;
             }
             if (/로그아웃|Log\s*out|Sign\s*out/i.test(body)) out.logout_text = true;
             if (/로그인|Sign\s*in|Log\s*in/i.test(body)) out.login_text = true;
-            if (out.logout_text) { out.logged_in = true; out.login_evidence = 'logout_text'; }
+            // v2.16: 홈에서 로그인 풀림을 놓치는 케이스 보강.
+            // 헤더/GNB 영역에 '로그인' 버튼이 또렷이 있으면 본문 어딘가의 '로그아웃' 글자보다 우선합니다.
+            var headerLoginBtn = false;
+            try {
+              var scopes = document.querySelectorAll('header, nav, [class*="gnb"], [class*="header"], [class*="util"]');
+              for (var hi = 0; hi < scopes.length && !headerLoginBtn; hi++) {
+                var hbtns = scopes[hi].querySelectorAll ? scopes[hi].querySelectorAll('a, button, [role="button"]') : [];
+                for (var hb = 0; hb < hbtns.length; hb++) {
+                  var ht = norm(hbtns[hb].innerText || hbtns[hb].textContent || '');
+                  if (/^(로그인|Sign\s*in|Log\s*in)$/i.test(ht)) { headerLoginBtn = true; break; }
+                }
+              }
+            } catch (e9) {}
+            out.header_login_button = headerLoginBtn;
+            if (/세션이\s*만료|로그인이\s*필요합니다|다시\s*로그인/.test(body)) {
+              out.logged_in = false; out.login_evidence = 'session_expired_text';
+            } else if (headerLoginBtn && !out.logout_button) {
+              out.logged_in = false; out.login_evidence = 'header_login_button';
+            } else if (out.logout_text) { out.logged_in = true; out.login_evidence = 'logout_text'; }
             else if (String(location.href || '').toLowerCase().indexOf('/login') >= 0) { out.logged_in = false; out.login_evidence = 'login_page'; }
             else if (out.login_text) { out.logged_in = false; out.login_evidence = 'login_text'; }
 
@@ -1925,6 +2117,234 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
             out.values = { origin: origin, destination: dest, depart: dep, return: ret, trip: trip, cabin: cabin, adults: adults, children: children, infants: infants };
             return JSON.stringify(out);
           } catch (e) { return JSON.stringify({ ok: false, error: String(e), origin_input: false, destination_input: false, depart_input: false, missing: ['eval_error'] }); }
+        })()
+    """.trimIndent()
+
+
+    /** v2.16 편도/왕복 라디오 클릭(실측 id: rdo-bookingType-ow/rt/mt) */
+    private val KAL_TRIP_JS = """
+        (function () {
+          try {
+            var trip = __TRIP__;
+            var id = trip === 'RT' ? 'rdo-bookingType-rt' : 'rdo-bookingType-ow';
+            var el = null;
+            try { el = document.getElementById ? document.getElementById(id) : null; } catch (e0) {}
+            if (!el) { try { el = document.querySelector('#' + id); } catch (e0b) {} }
+            var out = { ok: true, step: 'trip', trip: trip, clicked: false, id: id };
+            if (el) {
+              var lab = null;
+              try { lab = document.querySelector('label[for="' + id + '"]'); } catch (e) {}
+              try { (lab || el).click(); out.clicked = true; } catch (e2) {}
+              out.checked = !!el.checked;
+              return JSON.stringify(out);
+            }
+            var want = trip === 'RT' ? /^(왕복|Round\s*trip)$/i : /^(편도|One\s*way)$/i;
+            var all = document.querySelectorAll('button, a, [role="button"], label, span');
+            for (var i = 0; i < all.length; i++) {
+              var t = String(all[i].innerText || all[i].textContent || '').replace(/\s+/g, ' ').trim();
+              if (t && t.length <= 14 && want.test(t)) { try { all[i].click(); out.clicked = true; } catch (e3) {} break; }
+            }
+            return JSON.stringify(out);
+          } catch (e) { return JSON.stringify({ ok: false, step: 'trip', clicked: false, error: String(e) }); }
+        })()
+    """.trimIndent()
+
+    /** v2.16 출발지/도착지/가는 날/오는 날/좌석 등급 버튼 열기 */
+    private val KAL_OPEN_FIELD_JS = """
+        (function () {
+          try {
+            function norm(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); }
+            var field = __FIELD__;
+            var pats = {
+              origin: [/^출발지/, /출발지\s*선택/, /출발\s*공항/, /From/i],
+              destination: [/^도착지/, /도착지\s*선택/, /도착\s*공항/, /To/i],
+              depart: [/가는\s*날/, /출발일/, /Depart/i],
+              return: [/오는\s*날/, /귀국일/, /Return/i],
+              cabin: [/좌석\s*등급/, /모든\s*클래스/, /Cabin/i]
+            };
+            var list = pats[field] || [];
+            var out = { ok: true, step: 'open_field', field: field, clicked: false, label: '' };
+            var els = document.querySelectorAll('button, a, [role="button"], [tabindex]');
+            var best = null; var bestLen = 9999;
+            for (var i = 0; i < els.length; i++) {
+              var el = els[i];
+              var t = norm(el.innerText || el.textContent || '');
+              var aria = norm(el.getAttribute ? (el.getAttribute('aria-label') || '') : '');
+              var hay = t + ' ' + aria;
+              if (!hay || hay.length > 80) continue;
+              for (var p = 0; p < list.length; p++) {
+                if (list[p].test(hay) && hay.length < bestLen) { best = el; bestLen = hay.length; out.label = hay.slice(0, 60); break; }
+              }
+            }
+            if (best) { try { best.click(); out.clicked = true; } catch (e) {} }
+            return JSON.stringify(out);
+          } catch (e) { return JSON.stringify({ ok: false, step: 'open_field', clicked: false, error: String(e) }); }
+        })()
+    """.trimIndent()
+
+    /** v2.16 공항 모달: type=검색칸 입력, pick=목록에서 코드/도시명 클릭 */
+    private val KAL_PICK_AIRPORT_JS = """
+        (function () {
+          try {
+            function norm(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); }
+            var code = __CODE__, cities = __CITIES__, mode = __MODE__;
+            var out = { ok: true, step: 'pick_airport', mode: mode, code: code, clicked: false, typed: false, label: '' };
+            if (mode === 'type') {
+              var ins = document.querySelectorAll('input');
+              for (var i = 0; i < ins.length; i++) {
+                var el = ins[i];
+                var type = String((el.getAttribute && el.getAttribute('type')) || 'text').toLowerCase();
+                if (type === 'hidden' || type === 'radio' || type === 'checkbox' || type === 'password') continue;
+                var meta = norm([el.getAttribute ? (el.getAttribute('placeholder') || '') : '',
+                  el.getAttribute ? (el.getAttribute('aria-label') || '') : '',
+                  el.getAttribute ? (el.getAttribute('title') || '') : ''].join(' '));
+                if (!/검색|출발지|도착지|도시|공항|Search/i.test(meta) && ins.length > 3) continue;
+                try {
+                  var proto = (typeof HTMLInputElement !== 'undefined') ? HTMLInputElement.prototype : null;
+                  var desc = proto && Object.getOwnPropertyDescriptor(proto, 'value');
+                  if (desc && desc.set) desc.set.call(el, code); else el.value = code;
+                  el.dispatchEvent(new Event('input', { bubbles: true }));
+                  el.dispatchEvent(new Event('change', { bubbles: true }));
+                  el.dispatchEvent(new Event('keyup', { bubbles: true }));
+                  out.typed = true; out.label = meta.slice(0, 60);
+                } catch (e) {}
+                break;
+              }
+              return JSON.stringify(out);
+            }
+            var els = document.querySelectorAll('button, a, [role="button"], [role="option"], li');
+            var codeRe = new RegExp('(^|[^A-Z])' + code + '([^A-Z]|$)');
+            var best = null; var bestScore = -1;
+            for (var k = 0; k < els.length; k++) {
+              var t = norm(els[k].innerText || els[k].textContent || '');
+              if (!t || t.length > 90) continue;
+              var score = -1;
+              if (codeRe.test(t)) score = 2;
+              else {
+                for (var c = 0; c < cities.length; c++) {
+                  if (cities[c] && t.indexOf(cities[c]) >= 0) { score = 1; break; }
+                }
+              }
+              if (score > bestScore || (score === bestScore && best && t.length < norm(best.innerText || best.textContent || '').length)) {
+                if (score >= 0) { best = els[k]; bestScore = score; out.label = t.slice(0, 60); }
+              }
+            }
+            if (best) { try { best.click(); out.clicked = true; } catch (e2) {} }
+            return JSON.stringify(out);
+          } catch (e) { return JSON.stringify({ ok: false, step: 'pick_airport', clicked: false, error: String(e) }); }
+        })()
+    """.trimIndent()
+
+    /** v2.16 달력 모달에서 목표 날짜 셀 클릭(ui-datepicker__td -available) */
+    private val KAL_PICK_DATE_JS = """
+        (function () {
+          try {
+            function norm(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); }
+            var date = __DATE__;
+            var parts = String(date).split('-');
+            var y = parseInt(parts[0], 10), m = parseInt(parts[1], 10), d = parseInt(parts[2], 10);
+            var out = { ok: true, step: 'pick_date', date: date, clicked: false, need_nav: '', months: [], label: '' };
+            var bodyText = norm(document.body ? (document.body.innerText || document.body.textContent) : '');
+            var monthRe = /(20\d{2})년\s*(\d{1,2})월/g; var mm; var seen = {};
+            while ((mm = monthRe.exec(bodyText)) !== null) {
+              var key = mm[1] + '-' + mm[2];
+              if (!seen[key]) { seen[key] = 1; out.months.push(key); }
+            }
+            var targetKey = y + '-' + m;
+            if (out.months.length > 0 && out.months.indexOf(targetKey) < 0) {
+              var first = out.months[0].split('-');
+              var firstVal = parseInt(first[0], 10) * 12 + parseInt(first[1], 10);
+              out.need_nav = (y * 12 + m) > firstVal ? 'next' : 'prev';
+              return JSON.stringify(out);
+            }
+            var cells = document.querySelectorAll('[class*="ui-datepicker__td"], td, [role="gridcell"], button');
+            for (var i = 0; i < cells.length; i++) {
+              var el = cells[i];
+              var cls = String(el.className || '');
+              if (/disabled|unavailable|-off|past/i.test(cls)) continue;
+              var aria = norm(el.getAttribute ? (el.getAttribute('aria-label') || '') : '');
+              var t = norm(el.innerText || el.textContent || '');
+              var dayMatch = aria.match(/(\d{1,2})일/) || t.match(/^(\d{1,2})(\s|$)/);
+              if (!dayMatch || parseInt(dayMatch[1], 10) !== d) continue;
+              if (/선택\s*불가능|unavailable/i.test(aria + ' ' + cls)) continue;
+              // 달력 셀답게 available 클래스가 있거나 aria 에 날짜 표기가 있는 것만 누릅니다.
+              if (cls.indexOf('ui-datepicker') < 0 && !/\d{1,2}일/.test(aria)) continue;
+              try { el.click(); out.clicked = true; out.label = (aria || t).slice(0, 60); } catch (e) {}
+              break;
+            }
+            if (!out.clicked && out.months.length === 0) out.need_nav = '';
+            return JSON.stringify(out);
+          } catch (e) { return JSON.stringify({ ok: false, step: 'pick_date', clicked: false, error: String(e) }); }
+        })()
+    """.trimIndent()
+
+    /** v2.16 달력 다음/이전 달 버튼 */
+    private val KAL_DATE_NAV_JS = """
+        (function () {
+          try {
+            function norm(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); }
+            var nav = __NAV__;
+            var out = { ok: true, step: 'date_nav', nav: nav, clicked: false, label: '' };
+            var pats = nav === 'next'
+              ? [/다음\s*달/, /다음/, /Next/i]
+              : [/이전\s*달/, /이전/, /Prev/i];
+            var els = document.querySelectorAll('button, a, [role="button"]');
+            for (var i = 0; i < els.length && !out.clicked; i++) {
+              var hay = norm((els[i].innerText || els[i].textContent || '') + ' ' +
+                (els[i].getAttribute ? (els[i].getAttribute('aria-label') || '') : ''));
+              if (!hay || hay.length > 40) continue;
+              for (var p = 0; p < pats.length; p++) {
+                if (pats[p].test(hay)) {
+                  try { els[i].click(); out.clicked = true; out.label = hay.slice(0, 40); } catch (e) {}
+                  break;
+                }
+              }
+            }
+            return JSON.stringify(out);
+          } catch (e) { return JSON.stringify({ ok: false, step: 'date_nav', clicked: false, error: String(e) }); }
+        })()
+    """.trimIndent()
+
+    /** v2.16 좌석 등급 모달에서 등급 옵션 클릭 */
+    private val KAL_PICK_CABIN_JS = """
+        (function () {
+          try {
+            function norm(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); }
+            var cabin = __CABIN__;
+            var want = cabin === 'FIRST' ? /^(일등석|일등|First)(\s*클래스)?$/i
+              : (cabin === 'PRESTIGE' ? /^(프레스티지|비즈니스|Prestige|Business)(\s*클래스)?$/i
+              : /^(이코노미|일반석|Economy|모든\s*클래스)(\s*클래스)?$/i);
+            var out = { ok: true, step: 'pick_cabin', cabin: cabin, clicked: false, label: '' };
+            var els = document.querySelectorAll('button, a, [role="button"], [role="radio"], li, label');
+            for (var i = 0; i < els.length; i++) {
+              var t = norm(els[i].innerText || els[i].textContent || '');
+              if (!t || t.length > 20) continue;
+              if (want.test(t)) {
+                try { els[i].click(); out.clicked = true; out.label = t; } catch (e) {}
+                break;
+              }
+            }
+            return JSON.stringify(out);
+          } catch (e) { return JSON.stringify({ ok: false, step: 'pick_cabin', clicked: false, error: String(e) }); }
+        })()
+    """.trimIndent()
+
+    /** v2.16 모달 확인 버튼(있으면) 클릭 */
+    private val KAL_CONFIRM_MODAL_JS = """
+        (function () {
+          try {
+            function norm(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); }
+            var out = { ok: true, step: 'confirm_modal', clicked: false };
+            var els = document.querySelectorAll('button, a, [role="button"]');
+            for (var i = 0; i < els.length; i++) {
+              var t = norm(els[i].innerText || els[i].textContent || '');
+              if (/^(확인|적용|선택\s*완료|완료|OK|Apply|Done)$/i.test(t)) {
+                try { els[i].click(); out.clicked = true; } catch (e) {}
+                break;
+              }
+            }
+            return JSON.stringify(out);
+          } catch (e) { return JSON.stringify({ ok: false, step: 'confirm_modal', clicked: false, error: String(e) }); }
         })()
     """.trimIndent()
 
