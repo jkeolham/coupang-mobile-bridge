@@ -1661,11 +1661,58 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
                 Log.w(TAG, "대한항공 loadUrl 실패: " + e.message)
             }
         }
-        val settled = waitForReady(readyJs, deadline)
-        val gateOk = if (settled) true else waitForGate(gateJs, deadline)
+        var settled = waitForReady(readyJs, deadline)
+        var gateOk = if (settled) true else waitForGate(gateJs, deadline)
+        // v2.17 세션 유지: 로드 직후 쿠키를 디스크로 내려 앱 재시작 뒤에도 세션이 남게 합니다.
+        flushCookies()
+        // v2.17 자동 재로그인: 로그인 화면으로 떨어졌고 저장된 자격증명이 있으면 1회만 시도합니다.
+        if (isLoginUrl(currentUrl()) && tryAutoRelogin(deadline)) {
+            settled = waitForReady(readyJs, deadline)
+            gateOk = if (settled) true else waitForGate(gateJs, deadline)
+            flushCookies()
+        }
         lastReadyWaitMs = SystemClock.elapsedRealtime() - started
         if (!settled) BridgeState.log("대한항공 화면 준비 대기 " + lastReadyWaitMs + "ms · " + (if (gateOk) "최소 조건으로 진행" else "준비되지 않음"))
         return settled || gateOk
+    }
+
+    /** v2.17 세션 유지: 쿠키 저장소를 디스크로 내립니다(메인 스레드). */
+    private fun flushCookies() {
+        main.post {
+            try {
+                android.webkit.CookieManager.getInstance().flush()
+            } catch (e: Exception) {
+                Log.w(TAG, "대한항공 쿠키 flush 실패: " + e.message)
+            }
+        }
+    }
+
+    /**
+     * v2.17 Keystore 자동 재로그인. 로그인 화면에서만, 저장된 자격증명으로 1회 시도합니다.
+     * 보안문자·추가 인증이 보이면 우회하지 않고 중단해 기존 login_required 흐름으로 돌립니다.
+     * 자격증명 값은 로그·응답에 싣지 않습니다.
+     */
+    private fun tryAutoRelogin(deadline: Long): Boolean {
+        val ctx = try { webView().context } catch (t: Throwable) { return false }
+        if (!KalCredentialStore.autoReloginEnabled(ctx)) return false
+        val cred = KalCredentialStore.load(ctx) ?: return false
+        val js = KAL_AUTO_LOGIN_JS
+            .replace("__ID__", jsLiteral(cred.first))
+            .replace("__PW__", jsLiteral(cred.second))
+        val r = evalJson(js)
+        val submitted = r?.optBoolean("submitted") == true
+        BridgeState.log("대한항공 자동 재로그인 " + if (submitted) "제출" else "중단(" + (r?.optString("reason") ?: "no_form") + ")")
+        if (!submitted) return false
+        val until = minOf(deadline, SystemClock.elapsedRealtime() + 12_000L)
+        while (SystemClock.elapsedRealtime() < until) {
+            if (!isLoginUrl(currentUrl())) {
+                BridgeState.kalLogin = true
+                BridgeState.kalLoginCheckedAt = System.currentTimeMillis()
+                return true
+            }
+            sleepQuietly(WAIT_POLL_MS)
+        }
+        return !isLoginUrl(currentUrl())
     }
 
     private fun clearBeforeLoad() {
@@ -2121,6 +2168,59 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
     """.trimIndent()
 
 
+    /** v2.17 자동 재로그인 폼 채우기·제출(보안문자·추가 인증 시 중단) */
+    private val KAL_AUTO_LOGIN_JS = """
+        (function () {
+          try {
+            var id = __ID__, pw = __PW__;
+            var out = { ok: true, step: 'auto_login', submitted: false, reason: '' };
+            var body = String(document.body ? (document.body.innerText || '') : '');
+            if (/보안문자|자동입력\s*방지|captcha|추가\s*인증|본인\s*인증/i.test(body)) {
+              out.reason = 'extra_auth'; return JSON.stringify(out);
+            }
+            function setVal(el, v) {
+              try {
+                var proto = (typeof HTMLInputElement !== 'undefined') ? HTMLInputElement.prototype : null;
+                var desc = proto && Object.getOwnPropertyDescriptor(proto, 'value');
+                if (desc && desc.set) desc.set.call(el, v); else el.value = v;
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                el.dispatchEvent(new Event('change', { bubbles: true }));
+                return true;
+              } catch (e) { return false; }
+            }
+            var ins = document.querySelectorAll('input');
+            var idEl = null, pwEl = null;
+            for (var i = 0; i < ins.length; i++) {
+              var el = ins[i];
+              var type = String((el.getAttribute && el.getAttribute('type')) || 'text').toLowerCase();
+              var meta = String([el.getAttribute ? (el.getAttribute('id') || '') : '',
+                el.getAttribute ? (el.getAttribute('name') || '') : '',
+                el.getAttribute ? (el.getAttribute('placeholder') || '') : '',
+                el.getAttribute ? (el.getAttribute('aria-label') || '') : '',
+                el.getAttribute ? (el.getAttribute('autocomplete') || '') : ''].join(' ')).toLowerCase();
+              if (type === 'password') { if (!pwEl) pwEl = el; continue; }
+              if (type === 'hidden' || type === 'checkbox' || type === 'radio' || type === 'submit' || type === 'button') continue;
+              if (!idEl && /id|user|member|skypass|회원|아이디|이메일|email/.test(meta)) idEl = el;
+            }
+            if (!idEl || !pwEl) { out.reason = 'no_form'; return JSON.stringify(out); }
+            if (!setVal(idEl, id) || !setVal(pwEl, pw)) { out.reason = 'fill_failed'; return JSON.stringify(out); }
+            var els = document.querySelectorAll('button, a, [role="button"], input[type="submit"]');
+            for (var k = 0; k < els.length; k++) {
+              var t = String(els[k].innerText || els[k].textContent || els[k].value || '').replace(/\s+/g, ' ').trim();
+              if (/^(로그인|Login|Sign\s*in)$/i.test(t)) {
+                try { els[k].click(); out.submitted = true; } catch (e2) { out.reason = 'click_failed'; }
+                break;
+              }
+            }
+            if (!out.submitted && pwEl.form) {
+              try { pwEl.form.requestSubmit ? pwEl.form.requestSubmit() : pwEl.form.submit(); out.submitted = true; }
+              catch (e3) { out.reason = 'submit_failed'; }
+            }
+            return JSON.stringify(out);
+          } catch (e) { return JSON.stringify({ ok: false, step: 'auto_login', submitted: false, reason: 'eval_error' }); }
+        })()
+    """.trimIndent()
+
     /** v2.16 편도/왕복 라디오 클릭(실측 id: rdo-bookingType-ow/rt/mt) */
     private val KAL_TRIP_JS = """
         (function () {
@@ -2156,11 +2256,11 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
             function norm(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); }
             var field = __FIELD__;
             var pats = {
-              origin: [/^출발지/, /출발지\s*선택/, /출발\s*공항/, /From/i],
-              destination: [/^도착지/, /도착지\s*선택/, /도착\s*공항/, /To/i],
+              origin: [/^출발지/, /출발지\s*선택/, /출발\s*공항/, /출발\s*도시/, /From/i],
+              destination: [/^도착지/, /도착지\s*선택/, /도착\s*공항/, /도착\s*도시/, /To/i],
               depart: [/가는\s*날/, /출발일/, /Depart/i],
               return: [/오는\s*날/, /귀국일/, /Return/i],
-              cabin: [/좌석\s*등급/, /모든\s*클래스/, /Cabin/i]
+              cabin: [/좌석\s*등급/, /모든\s*클래스/, /클래스\s*선택/, /Cabin/i]
             };
             var list = pats[field] || [];
             var out = { ok: true, step: 'open_field', field: field, clicked: false, label: '' };
@@ -2169,8 +2269,10 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
             for (var i = 0; i < els.length; i++) {
               var el = els[i];
               var t = norm(el.innerText || el.textContent || '');
+              if (el.getAttribute && (el.getAttribute('aria-hidden') === 'true' || el.getAttribute('aria-disabled') === 'true' || el.disabled)) continue;
               var aria = norm(el.getAttribute ? (el.getAttribute('aria-label') || '') : '');
-              var hay = t + ' ' + aria;
+              var title = norm(el.getAttribute ? (el.getAttribute('title') || '') : '');
+              var hay = t + ' ' + aria + ' ' + title;
               if (!hay || hay.length > 80) continue;
               for (var p = 0; p < list.length; p++) {
                 if (list[p].test(hay) && hay.length < bestLen) { best = el; bestLen = hay.length; out.label = hay.slice(0, 60); break; }
@@ -2262,6 +2364,7 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
               var el = cells[i];
               var cls = String(el.className || '');
               if (/disabled|unavailable|-off|past/i.test(cls)) continue;
+              if (el.getAttribute && el.getAttribute('aria-disabled') === 'true') continue;
               var aria = norm(el.getAttribute ? (el.getAttribute('aria-label') || '') : '');
               var t = norm(el.innerText || el.textContent || '');
               var dayMatch = aria.match(/(\d{1,2})일/) || t.match(/^(\d{1,2})(\s|$)/);
@@ -2338,7 +2441,7 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
             var els = document.querySelectorAll('button, a, [role="button"]');
             for (var i = 0; i < els.length; i++) {
               var t = norm(els[i].innerText || els[i].textContent || '');
-              if (/^(확인|적용|선택\s*완료|완료|OK|Apply|Done)$/i.test(t)) {
+              if (/^(확인|적용|선택\s*완료|선택|완료|OK|Apply|Done|Confirm)$/i.test(t)) {
                 try { els[i].click(); out.clicked = true; } catch (e) {}
                 break;
               }

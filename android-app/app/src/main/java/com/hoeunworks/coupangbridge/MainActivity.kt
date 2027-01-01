@@ -402,6 +402,47 @@ class MainActivity : Activity() {
                 refresh()
             }
         }
+        // v2.17: 대한항공 로그인 버튼 길게 누르기 → 자동 재로그인 자격증명 저장/삭제(Keystore 암호화)
+        findViewById<android.widget.Button>(R.id.btnKalLogin).setOnLongClickListener {
+            val idInput = android.widget.EditText(this).apply { hint = "대한항공 아이디" }
+            val pwInput = android.widget.EditText(this).apply {
+                hint = "비밀번호"
+                inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                    android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            }
+            val box = android.widget.LinearLayout(this).apply {
+                orientation = android.widget.LinearLayout.VERTICAL
+                addView(idInput); addView(pwInput)
+            }
+            android.app.AlertDialog.Builder(this)
+                .setTitle("대한항공 자동 재로그인")
+                .setMessage(
+                    if (KalCredentialStore.hasCredentials(this))
+                        "저장된 자격증명이 있습니다. 새로 입력하면 교체됩니다."
+                    else "세션이 풀리면 저장된 정보로 1회 자동 재로그인합니다."
+                )
+                .setView(box)
+                .setPositiveButton("저장") { _, _ ->
+                    val ok = KalCredentialStore.save(
+                        this, idInput.text.toString(), pwInput.text.toString()
+                    )
+                    pwInput.text.clear()
+                    Toast.makeText(
+                        this,
+                        if (ok) "자동 재로그인 정보를 저장했습니다" else "저장하지 못했습니다",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    BridgeState.log("대한항공 자동 재로그인 정보 " + if (ok) "저장" else "저장 실패")
+                }
+                .setNeutralButton("삭제") { _, _ ->
+                    KalCredentialStore.clear(this)
+                    Toast.makeText(this, "자동 재로그인 정보를 삭제했습니다", Toast.LENGTH_SHORT).show()
+                    BridgeState.log("대한항공 자동 재로그인 정보 삭제")
+                }
+                .setNegativeButton("취소", null)
+                .show()
+            true
+        }
         findViewById<android.widget.Button>(R.id.btnKalHome).setOnClickListener {
             val target = engine
             if (target == null) {

@@ -668,8 +668,8 @@ def test_sources():
     check('Code.gs: kal 요약(needs_confirm·ticketed)', "kind === 'kal_issue'" in gs and 'ticketed: !!r.ticketed' in gs)
 
     gradle = read(GRADLE)
-    check('versionName 2.16', 'versionName = "2.16"' in gradle, None)
-    check('versionCode 25', 'versionCode = 25' in gradle, None)
+    check('versionName 2.17', 'versionName = "2.17"' in gradle, None)
+    check('versionCode 26', 'versionCode = 26' in gradle, None)
 
     client = read(CLIENT)
     for cmd in ('kal-status', 'kal-search', 'kal-mileage', 'kal-reservations',
@@ -811,6 +811,40 @@ def test_v216_search_modal():
     check('Kotlin: 조회 버튼 패턴', '항공편' in kt and '조회' in kt, None)
 
 
+def test_v217_session_relogin_dom():
+    print('[K14] v2.17: 세션 유지·Keystore 자동 재로그인·검색 폼 DOM 튜닝')
+    html = """<html><body><form>
+    <input id="memberId" placeholder="아이디">
+    <input type="password" id="password" placeholder="비밀번호">
+    <button>로그인</button></form></body></html>"""
+    ctx = make_ctx(html, 'https://www.koreanair.com/login')
+    js = (js_from_kal('KAL_AUTO_LOGIN_JS')
+          .replace('__ID__', json.dumps('test-id'))
+          .replace('__PW__', json.dumps('test-pw')))
+    r = run(ctx, js)
+    check('자동 재로그인 폼 제출', r.get('submitted') is True, r)
+    ctx2 = make_ctx('<html><body><div>보안문자를 입력해 주세요</div>'
+                    '<input id="memberId"><input type="password"><button>로그인</button></body></html>',
+                    'https://www.koreanair.com/login')
+    r2 = run(ctx2, js)
+    check('보안문자 시 자동 재로그인 중단', r2.get('submitted') is False and r2.get('reason') == 'extra_auth', r2)
+    # DOM 튜닝: aria-disabled 출발지 버튼은 건너뛰고 title 버튼을 누름
+    ctx3 = make_ctx('<html><body><button aria-disabled="true">출발지</button>'
+                    '<button title="출발 도시 선택">선택</button></body></html>',
+                    'https://www.koreanair.com/booking/search')
+    opened = run(ctx3, js_from_kal('KAL_OPEN_FIELD_JS').replace('__FIELD__', json.dumps('origin')))
+    check('aria-disabled 건너뛰고 title 버튼 열기', opened.get('clicked') is True and '출발' in (opened.get('label') or ''), opened)
+    kt = read(KAL_KT)
+    check('Kotlin: 쿠키 flush 세션 유지', 'flushCookies()' in kt and 'CookieManager.getInstance().flush()' in kt, None)
+    check('Kotlin: 자동 재로그인 1회 시도', 'tryAutoRelogin' in kt and 'autoReloginEnabled' in kt, None)
+    store = read(os.path.join(SRC, 'KalCredentialStore.kt'))
+    check('Keystore AES-GCM 저장', 'AndroidKeyStore' in store and 'AES/GCM/NoPadding' in store, None)
+    check('자격증명 평문 저장 없음', 'putString(KEY_PW_CT' in store and 'password)' not in store.split('fun save')[1].split('fun clear')[0].replace('encrypt(password)',''), None)
+    main_act = read(MAINACT)
+    check('앱 화면 자격증명 입력·삭제', 'KalCredentialStore.save' in main_act and 'KalCredentialStore.clear' in main_act, None)
+    gradle = read(GRADLE)
+    check('버전 2.17/26', 'versionCode = 26' in gradle and 'versionName = "2.17"' in gradle, None)
+
 
 def main():
     for fn in [
@@ -827,6 +861,7 @@ def main():
         test_sources,
         test_v215_blank_blocked_guards,
         test_v216_search_modal,
+        test_v217_session_relogin_dom,
     ]:
         try:
             fn()
