@@ -1,3 +1,28 @@
+# 빌드 메모 (v2.19 대한항공 모바일 레이아웃 보정 — 공개 배포 APK 로컬 빌드)
+
+모바일(휴대폰) 레이아웃 실기기 스냅샷 기준으로 `kal-status` 로그인 확인과 `kal-search` 예매 폼을 보정했습니다.
+`android-app/local-script.properties` 가 없는(설정값 빈) 상태로 빌드했습니다 — `BuildConfig.SCRIPT_URL`/`SCRIPT_TOKEN` 빈 값.
+
+- 변경: `KoreanAirWebEngine.kt` — `KAL_STATUS_JS`(`header_rendered`·`mobile_layout`), 신규 `verifyMobileLogin()`·`KAL_MOBILE_LOGIN_JS`
+  (마일리지 화면으로 모바일 로그인 판정), `status` 타임아웃 60초, `KAL_OPEN_FIELD_JS` 모바일 필드 행 클릭
+  (`booking-gate__tool-basic`·`kds-fromto_1`·`kds-dateinput_1`·`kds-class_1`·`kds-passenger_1`, `mobile_<field>`·
+  `mobile_dialog_open`), `KAL_CLICK_TEXT_JS` `booking-gate__button` 우선.
+  `JobRunner.kt`·`MainActivity.kt` status 60초 상한. `js-tests/mockdom.js` 밑줄 태그 선택자 지원.
+  `js-tests/run_koreanair_tests.py` [K18] 모바일 레이아웃 회귀 추가, 버전 검사 2.19/28 로 갱신.
+  `app/build.gradle.kts` `versionCode` 27 → **28**, `versionName` "2.18" → **"2.19"**
+- 빌드: `JAVA_HOME=/workspace/.android-build/jdk-17.0.21.1+2`, `ANDROID_HOME=/workspace/.android-build/sdk`,
+  `GRADLE_USER_HOME=/workspace/.android-build/gradle-home`,
+  `/workspace/.android-build/gradle-8.10.2/bin/gradle --no-daemon --console=plain --max-workers=2 -Dorg.gradle.jvmargs="-Xmx1536m -Dfile.encoding=UTF-8" -x lintVitalRelease clean assembleDebug`
+  → **BUILD SUCCESSFUL in 1m 7s** (clean 빌드)
+- 검증: `aapt dump badging` → `versionCode='28' versionName='2.19'` · `zipalign -c -p 4` OK · `apksigner verify` → Verifies(v2 true),
+  인증서 SHA-256 `2d32567331866b6d72208178f015add12e05ac7d6a9797517e59cf55ebf13fa2`(v2.16~v2.18 과 동일)
+- 비밀값 스캔 0건: dex·resources 안 `script.google.com`·`AKfycb`·`BRIDGE_TOKEN`·계정·회원번호·실명 0건
+- 결과물: `/workspace/downloads/coupang-bridge-v2.19.apk` (= `-debug.apk`, 2,985,213B, md5 `30bec572bd5d84b74fe0493037161bae`,
+  sha256 `58b0989a92ab51e0826c01e46410b5a284123d84df202d742d9f453079c7488f`)
+- 회귀: 대한항공 **326 / 0** ([K18] 추가) · 쿠팡 **555 / 0** · 네이버 **206 / 0** · Apps Script **39/39**
+
+---
+
 # 빌드 메모 (v2.18 대한항공 실측 shadow DOM 파싱·검색 폼 — debug APK 로컬 빌드)
 
 로컬 검증·빌드까지만 했고 push·태그·Release 는 하지 않았습니다. `android-app/local-script.properties` 가

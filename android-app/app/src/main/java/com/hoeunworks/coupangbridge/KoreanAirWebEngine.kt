@@ -171,7 +171,8 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
     // ------------------------------------------------------------------
 
     /** kal_status — 로그인 여부, 회원명·스카이패스 번호(마스킹), 현재 URL */
-    fun status(timeoutMs: Long = 25_000L): JSONObject {
+    // v2.19: 모바일 레이아웃은 헤더가 없어 마일리지 화면으로 로그인을 확인하므로 시간이 더 걸립니다(기본 60초).
+    fun status(timeoutMs: Long = 60_000L): JSONObject {
         val started = SystemClock.elapsedRealtime()
         return gate.withLock {
             if (host.isReleased) return@withLock error("kal_status", "engine_released", started, "WebView 가 이미 정리되었습니다")
@@ -208,7 +209,7 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
                     }
                 }
                 val cookies = KalAuth.cookieSummary()
-                val href = currentUrl().ifBlank { state.optString("href") }
+                var href = currentUrl().ifBlank { state.optString("href") }
                 val loginUrl = isLoginUrl(href)
 
                 var logged: Boolean? = null
@@ -233,6 +234,18 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
                 // 로그인됨으로 판정하지 않습니다. 화면의 명시 근거가 없으면 null(미확인)입니다.
                 if (logged == null && cookies.optInt("hint_count") > 0 && evidence.isBlank()) {
                     evidence = "cookie_hint_only"
+                }
+
+                // v2.19 실측(모바일 레이아웃 Z폴드8): 모바일 화면에는 헤더의 로그인/로그아웃 표시·마이페이지 패널이
+                //   없습니다(kc-global-header shadow 가 비어 있음). 화면 근거가 없으면 마일리지 화면으로 로그인을 확인합니다.
+                //   로그인돼 있으면 마일리지 카드(.mileage-my__point)가 보이고, 아니면 로그인 화면/안내 문구가 나옵니다.
+                if (logged == null && !loginUrl && info.has("header_rendered") && !info.optBoolean("header_rendered", true)) {
+                    val mobileCheck = verifyMobileLogin(deadline)
+                    if (mobileCheck.first != null) {
+                        logged = mobileCheck.first
+                        evidence = mobileCheck.second
+                        href = currentUrl().ifBlank { href }
+                    }
                 }
 
                 val memberMasked = maskName(info.optString("member_name"))
@@ -1636,6 +1649,34 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
         }
     }
 
+    /**
+     * v2.19: 모바일 레이아웃은 헤더가 없어 화면 표시만으로 로그인 여부를 알 수 없습니다.
+     * 로그인이 필요한 마일리지 화면(/my-mileage/overview)을 열어
+     *   - 마일리지 카드(.mileage-my__point)에 숫자가 보이면 로그인됨
+     *   - 로그인 화면으로 넘어가거나 '로그인이 필요' 문구만 보이면 로그인 안 됨
+     * 으로 판정합니다. 판정하지 못하면 null 을 돌려줍니다(기존과 같이 미확인).
+     */
+    private fun verifyMobileLogin(deadline: Long): Pair<Boolean?, String> {
+        return try {
+            loadAndWait(MILEAGE_URL, kalGateJs("any"), kalGateJs("any"), minOf(15_000L, remaining(deadline)))
+            if (isBlockedPage()) return null to ""
+            if (isLoginUrl(currentUrl())) return false to "mobile_login_redirect"
+            val until = SystemClock.elapsedRealtime() + minOf(20_000L, timeoutLeft(deadline))
+            while (SystemClock.elapsedRealtime() < until) {
+                if (isLoginUrl(currentUrl())) return false to "mobile_login_redirect"
+                val r = evalJson(KAL_MOBILE_LOGIN_JS)
+                val st = r?.optString("state").orEmpty()
+                if (st == "logged_in") return true to r?.optString("evidence").orEmpty().ifBlank { "mobile_mileage_page" }
+                if (st == "logged_out") return false to r?.optString("evidence").orEmpty().ifBlank { "mobile_login_required" }
+                sleepQuietly(WAIT_POLL_MS)
+            }
+            null to ""
+        } catch (t: Throwable) {
+            Log.w(TAG, "모바일 로그인 확인 실패: " + t.message)
+            null to ""
+        }
+    }
+
     private fun maskSkypass(raw: String): String {
         val digits = raw.filter { it.isDigit() }
         if (digits.isEmpty()) return ""
@@ -2362,6 +2403,22 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
                        body.match(/(Million\s*Miler|Morning\s*Calm\s*Premium|Morning\s*Calm|Elite\s*Plus|Elite|클럽\s*회원|일반\s*회원)/i);
               if (tm) out.tier = norm(tm[1]);
             }
+            // v2.19 실측(모바일 레이아웃): 모바일 화면에는 헤더(kc-global-header)의 shadow 가 비어 있고
+            //   로그인/로그아웃 버튼·마이페이지 패널(#my-panel-btn)이 아예 그려지지 않습니다.
+            //   → 헤더가 그려졌는지(header_rendered)와 모바일 레이아웃인지(mobile_layout)를 함께 돌려주고,
+            //     헤더가 없는 모바일이면 Kotlin 이 마일리지 화면(.mileage-my__point)으로 로그인을 확인합니다.
+            try {
+              var hdrRendered = !!(out.header_login_button || out.logout_button || out.login_text);
+              var hdrHosts = dq('kc-global-header');
+              for (var hi = 0; hi < hdrHosts.length; hi++) {
+                var hsr = hdrHosts[hi].shadowRoot;
+                if (hsr && hsr.children && hsr.children.length > 0) hdrRendered = true;
+              }
+              if (dq('#my-panel-btn').length > 0) hdrRendered = true;
+              out.header_rendered = hdrRendered;
+              out.mobile_layout = dq('._mo-hidden').length > 0 || dq('kds-navigation-bar-item').length > 0 ||
+                dq('.booking-gate__tool-basic').length > 0;
+            } catch (eH) { out.header_rendered = true; out.mobile_layout = false; }
             return JSON.stringify(out);
           } catch (e) { return JSON.stringify({ ok: false, error: String(e) }); }
         })()
@@ -2714,6 +2771,58 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
             if (cands.length) {
               try { cands[0].el.click(); out.clicked = true; out.label = cands[0].label.slice(0, 60); out.via = cands[0].via; } catch (e) {}
               return JSON.stringify(out);
+            }
+            // v2.19 실측(모바일 레이아웃 Z폴드8): 모바일 예매 폼은
+            //   <div class="booking-gate__tool-basic -date / -passenger / -class"> 와
+            //   <ke-kds-airport-selector class="booking-gate__tool-basic -fromto"> 로 그려지고,
+            //   안쪽 kds-*_1 컴포넌트가 아직 hydrate 되지 않아 그림자 버튼(ui-fromto__button·
+            //   ui-booking-tool__button)이 아예 없는 상태가 있습니다(실측 스냅샷: kds-fromto_1 등 cls 없음).
+            //   → 그림자 버튼이 없으면 필드 행(컨테이너)을 직접 누릅니다. 이벤트가 버블링돼
+            //     상위(ke-kds-airport-selector·kds-dateinput·.booking-gate__tool-basic)의 클릭 처리기가 받습니다.
+            //   이미 모달(kds-dialog_1[is-open=true] 또는 크기가 있는 대화상자)이 열려 있으면 그대로 씁니다.
+            if (field === 'origin' || field === 'destination' || field === 'depart' || field === 'return' ||
+                field === 'cabin' || field === 'passenger') {
+              function hasCls(el, c) { return (' ' + String((el && el.className) || '') + ' ').indexOf(' ' + c + ' ') >= 0; }
+              function withCls(list, c) {
+                var r = [];
+                for (var w = 0; w < list.length; w++) { if (hasCls(list[w], c)) r.push(list[w]); }
+                return r;
+              }
+              function anyDialogOpen() {
+                var ds = dq('kds-dialog_1');
+                for (var d = 0; d < ds.length; d++) {
+                  var de = ds[d];
+                  try {
+                    var io = de.getAttribute ? String(de.getAttribute('is-open')) : '';
+                    if (io === 'true') return true;
+                    var rr = de.getBoundingClientRect ? de.getBoundingClientRect() : null;
+                    if (rr && rr.width > 2 && rr.height > 2) return true;
+                  } catch (e2) {}
+                }
+                return false;
+              }
+              if (anyDialogOpen()) {
+                out.clicked = true; out.via = 'mobile_dialog_open'; out.label = 'open';
+                return JSON.stringify(out);
+              }
+              var mFromto = dq('kds-fromto_1').concat(dq('kds-fromto'), withCls(dq('.booking-gate__tool-basic'), '-fromto'), dq('ke-kds-airport-selector'));
+              var mDate = dq('kds-dateinput_1').concat(dq('kds-dateinput'), withCls(dq('.booking-gate__tool-basic'), '-date'));
+              var mClass = dq('kds-class_1').concat(dq('kds-class'), withCls(dq('.booking-gate__tool-basic'), '-class'));
+              var mPass = dq('kds-passenger_1').concat(dq('kds-passenger'), withCls(dq('.booking-gate__tool-basic'), '-passenger'));
+              var mPicks = [];
+              if (field === 'origin' || field === 'destination') mPicks = mFromto;
+              else if (field === 'depart' || field === 'return') mPicks = mDate;
+              else if (field === 'cabin') mPicks = mClass;
+              else if (field === 'passenger') mPicks = mPass;
+              if (mPicks.length) {
+                var mel = mPicks[0];
+                var mlabel = '';
+                try { mlabel = norm(vtext(mel)); } catch (e4) {}
+                if (!mlabel && mel.getAttribute) mlabel = norm(mel.getAttribute('aria-label') || '');
+                if (!mlabel && mel.textContent) mlabel = norm(mel.textContent);
+                try { mel.click(); out.clicked = true; out.via = 'mobile_' + field; out.label = (mlabel || field).slice(0, 60); } catch (e3) {}
+                return JSON.stringify(out);
+              }
             }
             // 폴백(구조가 다를 때): 글자·title·aria 로 버튼 찾기
             var pats = {
@@ -3650,6 +3759,58 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
         })()
     """.trimIndent()
 
+    /**
+     * v2.19 모바일 로그인 판정: 마일리지 화면에 숫자 카드(.mileage-my__point)가 그려졌으면 로그인됨,
+     * 로그인 화면으로 넘어갔거나 '로그인이 필요' 안내만 보이면 로그인 안 됨, 그 밖에는 unknown.
+     */
+    private val KAL_MOBILE_LOGIN_JS = """
+        (function () {
+          try {
+            function norm(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); }
+            function kids(el) {
+              var c = (el && (el.children || el.childNodes)) || [];
+              var out = [];
+              for (var i = 0; i < c.length; i++) { var n = c[i]; if (!n) continue; if (n.nodeType && n.nodeType !== 1) continue; out.push(n); }
+              return out;
+            }
+            function deepAll(root, acc) {
+              acc = acc || [];
+              var c = kids(root);
+              for (var i = 0; i < c.length; i++) {
+                var el = c[i];
+                acc.push(el);
+                if (el.shadowRoot) deepAll(el.shadowRoot, acc);
+                deepAll(el, acc);
+              }
+              return acc;
+            }
+            function dq(sel) {
+              var all = deepAll(document.body || document.documentElement || document);
+              var res = [];
+              for (var i = 0; i < all.length; i++) {
+                try { if (all[i].matches && all[i].matches(sel)) res.push(all[i]); } catch (e) {}
+              }
+              return res;
+            }
+            var out = { ok: true, state: 'unknown', evidence: '' };
+            var href = String(location.href || '');
+            if (/\/login/i.test(href)) { out.state = 'logged_out'; out.evidence = 'login_url'; return JSON.stringify(out); }
+            var pts = dq('.mileage-my__point');
+            for (var i = 0; i < pts.length; i++) {
+              if (/[0-9]/.test(norm(pts[i].innerText || pts[i].textContent || ''))) {
+                out.state = 'logged_in'; out.evidence = 'mobile_mileage_page'; return JSON.stringify(out);
+              }
+            }
+            var body = norm(document.body ? (document.body.innerText || document.body.textContent) : '');
+            if (/로그인이\s*필요|로그인\s*후\s*(이용|확인|조회)|로그인\s*해\s*주세요|세션이\s*만료|다시\s*로그인/.test(body)) {
+              out.state = 'logged_out'; out.evidence = 'login_required_text'; return JSON.stringify(out);
+            }
+            if (/보유\s*마일리지/.test(body)) { out.state = 'logged_in'; out.evidence = 'mileage_text'; return JSON.stringify(out); }
+            return JSON.stringify(out);
+          } catch (e) { return JSON.stringify({ ok: false, state: 'unknown', error: String(e) }); }
+        })()
+    """.trimIndent()
+
     /** 마일리지 잔액·등급·소멸 예정 */
     private val KAL_MILEAGE_JS = """
         (function () {
@@ -4257,6 +4418,8 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
               var score = 0;
               if (tag === 'BUTTON' || tag === 'A' || tag === 'INPUT') score += 30;
               if (tag === 'KDS-BUTTON_1' || tag === 'KC-BUTTON') score += 20;
+              // v2.19 실측(모바일): 제출 버튼은 <div class="booking-gate__button">항공편 검색</div> (버튼 태그 아님)
+              if ((' ' + String(el.className || '') + ' ').indexOf(' booking-gate__button ') >= 0) score += 35;
               if (tag === 'SPAN' || tag === 'DIV') score -= 5;
               try { if (el.querySelectorAll && el.querySelectorAll('button, a').length > 0) score -= 20; } catch (e4) {}
               if (t.length <= 12) score += 5;

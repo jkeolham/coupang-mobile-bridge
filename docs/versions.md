@@ -3,6 +3,33 @@
 v1.3~v2.12 의 자세한 변경·빌드 기록은 `README.md` 의 각 버전 절과 「변경 이력」 표,
 `android-app/BUILD-NOTES.md` 에 있습니다. 이 문서는 새 버전부터 따로 모읍니다.
 
+## v2.19 (2027-01-01) — 대한항공 모바일 레이아웃 보정 (로그인 확인·예매 검색 폼)
+
+**버전**: `versionName` `"2.19"`, `versionCode` 28 (v2.18 의 27 → 28)
+
+### 변경
+
+- 모바일 실기기 스냅샷으로 확인한 모바일 전용 DOM 구조를 반영했습니다.
+  - 모바일 `kc-global-header` shadow 는 비어 있고 로그인/로그아웃 버튼·마이페이지 패널이 없습니다.
+  - 모바일 예매 검색 폼은 `div.booking-gate__tool-basic -date/-passenger/-class` 와
+    `ke-kds-airport-selector.booking-gate__tool-basic.-fromto` 로 그려지며, 안쪽 `kds-*_1` shadow 버튼이
+    아직 없는 상태가 있습니다. 달력은 12달이 한 번에 렌더(td 글자 날짜), 제출은 `div.booking-gate__button`.
+- `KAL_STATUS_JS`: `header_rendered`·`mobile_layout` 반환.
+- `status()`·`verifyMobileLogin()`·`KAL_MOBILE_LOGIN_JS`: 헤더가 없는 모바일에서는 마일리지 화면
+  (`.mileage-my__point`)으로 로그인 여부를 판정(로그인 화면 이동·'로그인이 필요' 문구면 로그인 안 됨).
+  `status` 타임아웃 60초(엔진 기본값·JobRunner 상한·앱 상태 버튼).
+- `KAL_OPEN_FIELD_JS`: shadow 버튼이 없으면 모바일 필드 행(`kds-fromto_1`·`kds-dateinput_1`·`kds-class_1`·
+  `kds-passenger_1` → 상위 컨테이너)을 누르고, 이미 열린 모달(`kds-dialog_1[is-open=true]`)은 이어 씁니다.
+- `KAL_CLICK_TEXT_JS`: `div.booking-gate__button` 제출 후보 우선.
+- `mockdom.js`: 밑줄 태그(`kds-fromto_1` 등) 선택자 지원.
+
+### 검증
+
+- 대한항공 **326 / 0** ([K18] 모바일 레이아웃 회귀 추가) · 쿠팡 **555 / 0** · 네이버 **206 / 0** · Apps Script **39/39**
+- APK `/workspace/downloads/coupang-bridge-v2.19.apk` (2,985,213B, md5 `30bec572bd5d84b74fe0493037161bae`,
+  sha256 `58b0989a92ab51e0826c01e46410b5a284123d84df202d742d9f453079c7488f`), `versionCode='28' versionName='2.19'`,
+  zipalign OK, apksigner Verifies(v2), 인증서 SHA-256 `2d325673…3fa2`(v2.16~v2.18 동일), 비밀값 스캔 0건.
+
 ## v2.18 (2027-01-01) — 대한항공 실측 shadow DOM 파싱·검색 폼 정상 동작
 
 **버전**: `versionName` `"2.18"`, `versionCode` 27 (v2.17 의 26 → 27)

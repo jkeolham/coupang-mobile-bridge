@@ -420,6 +420,7 @@ object JobRunner {
         val kal = KoreanAirWebEngine(host)
 
         val defaultTimeout = if (kind == "book_prepare" || kind == "issue") KoreanAirWebEngine.FLOW_TIMEOUT_MS
+        else if (kind == "status") 60_000L
         else KoreanAirWebEngine.DEFAULT_TIMEOUT_MS
         val requested = params.optLong("timeout_ms", defaultTimeout)
         val left = (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(MIN_JOB_MS)
@@ -427,7 +428,8 @@ object JobRunner {
 
         val out = try {
             when (kind) {
-                "status" -> kal.status(timeout.coerceAtMost(30_000L))
+                // v2.19: 모바일은 마일리지 화면으로 로그인을 확인하므로 status 에 최대 60초를 줍니다.
+                "status" -> kal.status(timeout.coerceAtMost(60_000L))
                 "search" -> kal.search(params, timeout)
                 "mileage" -> kal.mileage(timeout)
                 "reservations" -> kal.reservations(params, timeout)

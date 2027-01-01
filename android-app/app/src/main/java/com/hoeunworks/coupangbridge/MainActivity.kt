@@ -462,7 +462,7 @@ class MainActivity : Activity() {
                     o.put("message", "WebView 를 만들지 못했습니다")
                     o
                 } else {
-                    KoreanAirWebEngine(host).status(25_000L)
+                    KoreanAirWebEngine(host).status(60_000L)
                 }
                 val message = out.optString("message").ifBlank { "대한항공 상태 확인 완료" }
                 BridgeState.lastRequest = "대한항공 상태: " + message
