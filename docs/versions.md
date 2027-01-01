@@ -3,6 +3,37 @@
 v1.3~v2.12 의 자세한 변경·빌드 기록은 `README.md` 의 각 버전 절과 「변경 이력」 표,
 `android-app/BUILD-NOTES.md` 에 있습니다. 이 문서는 새 버전부터 따로 모읍니다.
 
+## v2.20 (2027-01-01) — 대한항공 모바일 `kal-search` 보정 (모달 열림 재시도·지연 hydrate 대기·자동완성·좌석등급)
+
+**버전**: `versionName` `"2.20"`, `versionCode` 29 (v2.19 의 28 → 29)
+
+### 변경
+
+- v2.19 실기기(`job_20270101_183504_0401`)에서 `open_origin` 은 `kds-fromto_1` 을 눌렀지만 그 요소가 비어 있어
+  (hydrate 전) 아무 일도 일어나지 않았고, `#airportModal` 의 `kds-autocomplete` 에 입력칸이 없어
+  `type_origin: typed:false` → `search_form_not_filled` 로 끝났습니다.
+- `KAL_MODAL_OPEN_JS`(신규): 모달 열림(`kds-dialog_1[is-open=true]`·대화상자·패널 크기)과 내용 준비
+  (공항 자동완성 입력칸·좌석 라디오 라벨·달력 셀)를 판정.
+- `KAL_HYDRATE_KICK_JS`(신규): `customElements.upgrade` 시도 + `hydrated` 수·그림자 버튼·자동완성 입력칸·모바일 여부를
+  `modal_steps.hydrate_kick` 에 기록.
+- `KAL_OPEN_FIELD_JS`: 후보(그림자 버튼 → `kds-*_1` → 호스트 행 → 글자 폴백)를 순서대로 만들고 `__TRY__` 인덱스로
+  하나씩 `pointerdown`·`mousedown`·`click`·`mouseup`(scrollIntoView 포함)으로 누릅니다. 열림 판정은 필드별 모달 범위로 좁힘.
+- Kotlin `openFieldWithRetry()`·`pickAirportLoop()`·`pickAirportFromTotal()`: 후보를 차례로 누르며 열림 확인,
+  열린 뒤 자동완성 입력칸 대기(최대 2.2초) → 코드 입력 → 목록 클릭(재시도) → 도시명 재입력 → `모든 지역 보기` 폴백.
+- `KAL_PICK_AIRPORT_JS`: `#airportModal` 깊은 탐색으로 combobox 입력칸을 찾아 `focusin`·`input`·`change`·`keydown/keyup`
+  전송, `[role=option]`/`.ui-autocomplete__list-item` 우선 클릭, 없으면 모달 버튼·li 글자로 폴백.
+- `KAL_AIRPORT_TOTAL_JS`(신규): `모든 지역 보기` → `대한민국` → 도시 이름 클릭 폴백.
+- `KAL_PICK_CABIN_JS`: 모달을 깊은 탐색으로 찾아 라벨·`[role=radio]`·`kds-radio-group_1` 에서 등급 선택 후
+  `저장 및 닫기`·`선택`·`확인` 클릭. `pickCabinModal()` 은 열기 재시도·선택 반복(최대 4회).
+- 데스크톱 경로(그림자 버튼·라디오 라벨)와 v2.19 로그인 확인(`kal-status`·`kal-mileage`)은 그대로 유지.
+
+### 검증
+
+- 대한항공 **345 / 0** ([K19] 모바일 공항 모달 지연 hydrate 회귀 19검사 추가) · 쿠팡 **555 / 0** · 네이버 **206 / 0** · Apps Script **39/39**
+- APK `/workspace/downloads/coupang-bridge-v2.20.apk` (2,992,369B, md5 `8477ceb9601968592c57542132852671`,
+  sha256 `fb56607c899c16d818a3cfcfd4f5462ce59a9dfa7dd442d9d101ac03261ea826`),
+  `versionCode='29' versionName='2.20'`, zipalign OK, apksigner Verifies(v2), 인증서 SHA-256 `2d325673…3fa2`(v2.16~동일), 비밀값 스캔 0건.
+
 ## v2.19 (2027-01-01) — 대한항공 모바일 레이아웃 보정 (로그인 확인·예매 검색 폼)
 
 **버전**: `versionName` `"2.19"`, `versionCode` 28 (v2.18 의 27 → 28)

@@ -669,8 +669,8 @@ def test_sources():
     check('Code.gs: kal 요약(needs_confirm·ticketed)', "kind === 'kal_issue'" in gs and 'ticketed: !!r.ticketed' in gs)
 
     gradle = read(GRADLE)
-    check('versionName 2.19', 'versionName = "2.19"' in gradle, None)
-    check('versionCode 28', 'versionCode = 28' in gradle, None)
+    check('versionName 2.20', 'versionName = "2.20"' in gradle, None)
+    check('versionCode 29', 'versionCode = 29' in gradle, None)
 
     client = read(CLIENT)
     for cmd in ('kal-status', 'kal-search', 'kal-mileage', 'kal-reservations',
@@ -844,7 +844,7 @@ def test_v217_session_relogin_dom():
     main_act = read(MAINACT)
     check('앱 화면 자격증명 입력·삭제', 'KalCredentialStore.save' in main_act and 'KalCredentialStore.clear' in main_act, None)
     gradle = read(GRADLE)
-    check('버전 2.19/28', 'versionCode = 28' in gradle and 'versionName = "2.19"' in gradle, None)
+    check('버전 2.20/29', 'versionCode = 29' in gradle and 'versionName = "2.20"' in gradle, None)
 
 
 def test_v217_fail_followup():
@@ -1335,6 +1335,139 @@ def test_v219_mobile_layout():
           all(x in kt for x in ['booking-gate__tool-basic', 'kds-fromto_1', 'kds-dateinput_1',
                                 'kds-class_1', 'kds-passenger_1', "'mobile_' + field", 'mobile_dialog_open']), None)
 
+def test_v220_mobile_modal_hydration():
+    print('[K19] v2.20: 모바일 공항 모달(지연 hydrate)·자동완성 입력/선택·좌석등급·전체목록 폴백')
+    # ---- (1) 모바일 실측 구조(미 hydrate): kds-fromto_1 이 비어 있고 공항 모달 안에 입력칸이 없음 ----
+    mob_unhydrated = """<html><head><title>항공권 예매 | 대한항공</title></head><body>
+    <div class="booking-gate">
+      <input type="radio" id="rdo-bookingType-ow" name="bookingType" value="OW">
+      <div class="booking-gate__tool">
+        <ke-kds-airport-selector class="-one-way booking-gate__tool-basic -fromto ng-star-inserted">
+          <kds-fromto class="ang-fromto" id="from-to-0001"><kds-fromto_1></kds-fromto_1></kds-fromto>
+        </ke-kds-airport-selector>
+      </div>
+      <ke-kds-common-airport-layer id="airportModal" class="ng-star-inserted">
+        <ke-kds-airport-layer>
+          <kds-dialog class="ui-airport-choose__dialog -main" id="airportLayerModal0001">
+            <kds-dialog_1 style="display:none">출발지 검색</kds-dialog_1>
+            <div class="ui-airport-choose__dialog-contents">
+              <ke-kds-airport-chooser>
+                <kds-autocomplete id="autocomplete-region0001"><kds-autocomplete_1>
+                  <span class="_hidden">출발지 검색</span>
+                </kds-autocomplete_1></kds-autocomplete>
+                <div class="search-airport__wrap -new-system"></div>
+              </ke-kds-airport-chooser>
+              <div class="ui-airport-choose__bottom"><kds-link><kds-link_1><span>모든 지역 보기</span></kds-link_1></kds-link></div>
+            </div>
+          </kds-dialog>
+        </ke-kds-airport-layer>
+        <ke-kds-total-airport>
+          <kds-dialog class="ui-airport-choose__dialog -local" id="totalAirportModal0001"><kds-dialog_1 style="display:none">지역과 도시 선택</kds-dialog_1>
+            <div class="local -new-system"><button>대한민국</button><button>제주</button></div>
+          </kds-dialog>
+        </ke-kds-total-airport>
+      </ke-kds-common-airport-layer>
+      <ke-kds-booking-seat-modal id="seatModal">
+        <kds-dialog class="ui-class__dialog -main" id="bookingSeatModal"><kds-dialog_1 style="display:none">좌석 등급 선택</kds-dialog_1></kds-dialog>
+      </ke-kds-booking-seat-modal>
+      <div class="booking-gate__button">항공편 검색</div>
+    </div></body></html>"""
+    mu = make_ctx(mob_unhydrated, 'https://www.koreanair.com/booking/search?bookingType=A&gnb=true')
+    open_js = js_from_kal('KAL_OPEN_FIELD_JS').replace('__FIELD__', json.dumps('origin'))
+    tried = []
+    for t in range(4):
+        r = run(mu, open_js.replace("'__TRY__'", "'%d'" % t))
+        tried.append((r.get('clicked'), r.get('via'), r.get('total'), r.get('label')))
+    check('모바일(미 hydrate): 출발지 후보 3개(kds-fromto_1 → kds-fromto → ke-kds-airport-selector)를 차례로 시도',
+          all(x[0] is True and x[2] == 3 for x in tried[:3]) and all(x[1] == 'mobile_origin' for x in tried[:3]), tried)
+    check('모바일(미 hydrate): 후보 소진(4번째)이면 clicked false', tried[3][0] is False, tried[3])
+    evs = mu.eval('JSON.stringify((globalThis.__events || []).map(function(e){ return e.type; }))')
+    check('모바일: 누를 때 pointerdown·mousedown 이벤트도 보냄', 'pointerdown' in evs and 'mousedown' in evs, evs[:120])
+    st0 = run(mu, js_from_kal('KAL_MODAL_OPEN_JS').replace('__FIELD__', json.dumps('origin')))
+    check('모바일(미 hydrate): 모달 열림 false·입력칸 준비 false (is-open·입력칸 없음)',
+          st0.get('open') is False and st0.get('content_ready') is False and st0.get('found_scope') is True, st0)
+    ty0 = run(mu, js_from_kal('KAL_PICK_AIRPORT_JS').replace('__CODE__', json.dumps('GMP'))
+              .replace('__CITIES__', json.dumps(['김포', '서울'], ensure_ascii=False))
+              .replace('__MODE__', json.dumps('type')))
+    check('모바일(미 hydrate): 자동완성 입력칸 없음 → typed false', ty0.get('typed') is False, ty0)
+    pk0 = run(mu, js_from_kal('KAL_PICK_AIRPORT_JS').replace('__CODE__', json.dumps('GMP'))
+              .replace('__CITIES__', json.dumps(['김포', '서울'], ensure_ascii=False))
+              .replace('__MODE__', json.dumps('pick')))
+    check('모바일(미 hydrate): 목록 항목 없음 → clicked false', pk0.get('clicked') is False, pk0)
+    cab0 = run(mu, js_from_kal('KAL_PICK_CABIN_JS').replace('__CABIN__', json.dumps('ECONOMY')))
+    check('모바일(미 hydrate): 좌석등급 라벨 없음 → clicked false', cab0.get('clicked') is False, cab0)
+    kick = run(mu, js_from_kal('KAL_HYDRATE_KICK_JS'))
+    check('모바일: hydrate_kick 이 mobile·준비 카운트 반환',
+          kick.get('ok') is True and kick.get('mobile') is True and kick.get('fromto_button') == 0
+          and kick.get('autocomplete_input') == 0, kick)
+
+    # ---- (2) 모달이 열리며 hydrate 된 상태: kds-dialog_1[is-open=true] + shadow 안 combobox·option ----
+    mob_hydrated = mob_unhydrated.replace(
+        '<kds-dialog_1 style="display:none">출발지 검색</kds-dialog_1>',
+        '<kds-dialog_1 class="hydrated --wds-ui ui-dialog__host -is-visible" is-open="true">출발지 검색</kds-dialog_1>').replace(
+        '<kds-autocomplete id="autocomplete-region0001"><kds-autocomplete_1>\n                  <span class="_hidden">출발지 검색</span>\n                </kds-autocomplete_1></kds-autocomplete>',
+        '<kds-autocomplete id="autocomplete-region0001"><kds-autocomplete_1 class="hydrated">\n'
+        '                  <template shadowrootmode="open">'
+        '<input class="ui-form-field__item-element" role="combobox" placeholder="도시, 공항">'
+        '<ul class="ui-autocomplete__list">'
+        '<li class="ui-autocomplete__list-item" role="option">서울/김포, 대한민국 GMP</li>'
+        '<li class="ui-autocomplete__list-item" role="option">제주, 대한민국 CJU</li>'
+        '</ul></template></kds-autocomplete_1></kds-autocomplete>')
+    mh = make_ctx(mob_hydrated, 'https://www.koreanair.com/booking/search?bookingType=A&gnb=true')
+    st1 = run(mh, js_from_kal('KAL_MODAL_OPEN_JS').replace('__FIELD__', json.dumps('origin')))
+    check('모바일(hydrate): 모달 열림 true(is_open_true)·입력칸 준비 true·hydrated 1',
+          st1.get('open') is True and st1.get('via') == 'is_open_true' and st1.get('content_ready') is True
+          and st1.get('hydrated') == 1, st1)
+    ty1 = run(mh, js_from_kal('KAL_PICK_AIRPORT_JS').replace('__CODE__', json.dumps('GMP'))
+              .replace('__CITIES__', json.dumps(['김포', '서울'], ensure_ascii=False))
+              .replace('__MODE__', json.dumps('type')))
+    check('모바일(hydrate): shadow 안 combobox 에 코드 입력(typed)',
+          ty1.get('typed') is True and ty1.get('via') == 'kds_autocomplete', ty1)
+    val1 = mh.eval("(function(){ function kids(el){var c=(el&&(el.children||el.childNodes))||[];var o=[];for(var i=0;i<c.length;i++){var n=c[i];if(!n)continue;if(n.nodeType&&n.nodeType!==1)continue;o.push(n);}return o;} function walk(r){var c=kids(r);for(var i=0;i<c.length;i++){var e=c[i]; if(e.getAttribute && e.getAttribute('role')==='combobox') return e; if(e.shadowRoot){var f=walk(e.shadowRoot); if(f) return f;} var g=walk(e); if(g) return g;} return null;} var el=walk(document.body); return el ? el.value : null; })()")
+    check('모바일(hydrate): shadow 안 입력칸 값이 GMP 로 들어감', val1 == 'GMP', val1)
+    pk1 = run(mh, js_from_kal('KAL_PICK_AIRPORT_JS').replace('__CODE__', json.dumps('CJU'))
+              .replace('__CITIES__', json.dumps(['제주'], ensure_ascii=False))
+              .replace('__MODE__', json.dumps('pick')))
+    check('모바일(hydrate): role=option 목록에서 CJU 항목 클릭',
+          pk1.get('clicked') is True and 'CJU' in (pk1.get('label') or '') and pk1.get('via') == 'kds_autocomplete', pk1)
+
+    # ---- (3) 좌석 등급 모달: 모바일 선택 버튼 구조 ----
+    mob_cabin = mob_unhydrated.replace(
+        '<kds-dialog class="ui-class__dialog -main" id="bookingSeatModal"><kds-dialog_1 style="display:none">좌석 등급 선택</kds-dialog_1></kds-dialog>',
+        '<kds-dialog class="ui-class__dialog -main" id="bookingSeatModal">'
+        '<kds-dialog_1 class="hydrated" is-open="true">좌석 등급 선택</kds-dialog_1>'
+        '<div class="ui-class__dialog-contents"><kds-radio-group><kds-radio-group_1>'
+        '<label class="ui-radio__label">일반석</label><label class="ui-radio__label">프레스티지석</label>'
+        '</kds-radio-group_1></kds-radio-group>'
+        '<kds-button><kds-button_1><button class="ui-button">선택</button></kds-button_1></kds-button>'
+        '</div></kds-dialog>')
+    mc = make_ctx(mob_cabin, 'https://www.koreanair.com/booking/search?bookingType=A&gnb=true')
+    cab1 = run(mc, js_from_kal('KAL_PICK_CABIN_JS').replace('__CABIN__', json.dumps('ECONOMY')))
+    check('모바일(hydrate): 좌석등급 라벨 일반석 클릭 + 선택 버튼(saved)',
+          cab1.get('clicked') is True and cab1.get('label') == '일반석' and cab1.get('saved') is True
+          and cab1.get('via') == 'kds_seat_modal', cab1)
+    cab2 = run(mc, js_from_kal('KAL_PICK_CABIN_JS').replace('__CABIN__', json.dumps('PRESTIGE')))
+    check('모바일(hydrate): 프레스티지석 선택', cab2.get('clicked') is True and cab2.get('label') == '프레스티지석', cab2)
+
+    # ---- (4) 전체 공항 목록 폴백: '모든 지역 보기' → 대한민국 → 제주 ----
+    tot_open = run(mu, js_from_kal('KAL_AIRPORT_TOTAL_JS').replace('__MODE__', json.dumps('open')).replace('__NAMES__', '[]'))
+    check('공항 폴백: 모든 지역 보기 클릭', tot_open.get('clicked') is True and '모든' in (tot_open.get('label') or ''), tot_open)
+    tot_pick = run(mu, js_from_kal('KAL_AIRPORT_TOTAL_JS').replace('__MODE__', json.dumps('pick'))
+                   .replace('__NAMES__', json.dumps(['제주'], ensure_ascii=False)))
+    check('공항 폴백: 도시 이름(제주) 클릭', tot_pick.get('clicked') is True and tot_pick.get('label') == '제주', tot_pick)
+
+    # ---- (5) 소스 연결 ----
+    kt = read(KAL_KT)
+    check('v2.20 Kotlin: openFieldWithRetry·pickAirportLoop·pickAirportFromTotal·modalOpenState',
+          all(x in kt for x in ['private fun openFieldWithRetry(', 'private fun pickAirportLoop(',
+                                'private fun pickAirportFromTotal(', 'private fun modalOpenState(']), None)
+    check('v2.20 JS: 후보 인덱스(__TRY__)·hydrate_kick·KAL_MODAL_OPEN_JS·KAL_HYDRATE_KICK_JS·KAL_AIRPORT_TOTAL_JS',
+          all(x in kt for x in ["'__TRY__'", 'hydrate_kick', 'KAL_MODAL_OPEN_JS', 'KAL_HYDRATE_KICK_JS',
+                                'KAL_AIRPORT_TOTAL_JS', 'airport_ready_']), None)
+    check('v2.20 Kotlin: 모달 열림 확인 뒤 자동완성 준비 대기(최대 2.2초)',
+          'minOf(2200L, timeoutLeft(deadline))' in kt and 'content_ready' in kt, None)
+
+
 def main():
     for fn in [
         test_status_logged_in,
@@ -1355,6 +1488,7 @@ def main():
         test_v217_kal_status_fallback_coupling,
         test_v218_real_shadow_dom,
         test_v219_mobile_layout,
+        test_v220_mobile_modal_hydration,
     ]:
         try:
             fn()

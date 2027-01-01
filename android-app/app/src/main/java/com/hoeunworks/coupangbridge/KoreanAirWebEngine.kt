@@ -937,46 +937,138 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
         else -> emptyList()
     }
 
-    /** 출발지/도착지 버튼 → 검색 모달에서 코드·도시명으로 골라 클릭 */
-    private fun pickAirportModal(field: String, code: String, deadline: Long, steps: JSONArray): Boolean {
-        val open = evalJson(KAL_OPEN_FIELD_JS.replace("__FIELD__", jsLiteral(field)))
-        steps.put(JSONObject().put("step", "open_" + field).put("result", open ?: JSONObject.NULL))
-        if (open == null || !open.optBoolean("clicked")) return false
-        sleepQuietly(700L)
-        val cities = JSONArray(kalCityNames(code))
-        // 1차: 모달 검색칸에 코드 입력(목록 필터)
-        val typed = evalJson(
-            KAL_PICK_AIRPORT_JS.replace("__CODE__", jsLiteral(code))
-                .replace("__CITIES__", cities.toString())
-                .replace("__MODE__", jsLiteral("type"))
-        )
-        steps.put(JSONObject().put("step", "type_" + field).put("result", typed ?: JSONObject.NULL))
-        sleepQuietly(700L)
-        // 2차: 목록에서 코드/도시명 항목 클릭(없으면 도시명으로 재검색)
-        var pick = evalJson(
-            KAL_PICK_AIRPORT_JS.replace("__CODE__", jsLiteral(code))
-                .replace("__CITIES__", cities.toString())
-                .replace("__MODE__", jsLiteral("pick"))
-        )
-        steps.put(JSONObject().put("step", "pick_" + field).put("result", pick ?: JSONObject.NULL))
-        if (pick == null || !pick.optBoolean("clicked")) {
-            val city = kalCityNames(code).firstOrNull()
-            if (city != null && SystemClock.elapsedRealtime() < deadline) {
-                evalJson(
-                    KAL_PICK_AIRPORT_JS.replace("__CODE__", jsLiteral(city))
-                        .replace("__CITIES__", cities.toString())
-                        .replace("__MODE__", jsLiteral("type"))
-                )
-                sleepQuietly(700L)
-                pick = evalJson(
-                    KAL_PICK_AIRPORT_JS.replace("__CODE__", jsLiteral(code))
-                        .replace("__CITIES__", cities.toString())
-                        .replace("__MODE__", jsLiteral("pick"))
-                )
-                steps.put(JSONObject().put("step", "pick2_" + field).put("result", pick ?: JSONObject.NULL))
+    /** v2.20: 필드의 모달 열림·준비 상태(모바일 지연 hydrate 포함) */
+    private fun modalOpenState(field: String): JSONObject? =
+        evalJson(KAL_MODAL_OPEN_JS.replace("__FIELD__", jsLiteral(field)))
+
+    /**
+     * v2.20: 필드 열기 — 후보(그림자 버튼 → 모바일 컴포넌트 행 → 호스트 행 → 글자 폴백)를
+     *   KAL_OPEN_FIELD_JS 의 '__TRY__' 인덱스로 하나씩 눌러 보며 모달이 열릴 때까지 시도합니다.
+     *   모바일 실측(2027-01-01 Z폴드8): kds-fromto_1 이 hydrate 되기 전에는 빈 요소라
+     *   한 번 누른 것으로는 아무 일도 일어나지 않았습니다. 열림은 kds-dialog_1[is-open=true]·
+     *   대화상자 크기·모달 안 자동완성 입력칸으로 판정합니다.
+     */
+    private fun openFieldWithRetry(field: String, deadline: Long, steps: JSONArray, maxTries: Int): Boolean {
+        var opened = false
+        for (tryIdx in 0 until maxTries) {
+            if (SystemClock.elapsedRealtime() >= deadline) break
+            val open = evalJson(
+                KAL_OPEN_FIELD_JS.replace("__FIELD__", jsLiteral(field))
+                    .replace("'__TRY__'", "'" + tryIdx + "'")
+            )
+            steps.put(JSONObject()
+                .put("step", if (tryIdx == 0) "open_" + field else "open_" + field + "_" + tryIdx)
+                .put("result", open ?: JSONObject.NULL))
+            if (open == null || !open.optBoolean("clicked")) break
+            if (open.optString("via") == "mobile_dialog_open") { opened = true; break }
+            sleepQuietly(450L)
+            val st = modalOpenState(field)
+            if (st != null) {
+                steps.put(JSONObject().put("step", "open_" + field + "_state_" + tryIdx).put("result", st))
+                if (st.optBoolean("open")) { opened = true; break }
             }
         }
+        return opened
+    }
+
+    /** v2.20: 공항 목록에서 코드/도시명 항목이 뜰 때까지 몇 번 더 확인하며 클릭합니다. */
+    private fun pickAirportLoop(field: String, code: String, cities: JSONArray, deadline: Long, steps: JSONArray,
+                                tries: Int, tag: String): JSONObject? {
+        var last: JSONObject? = null
+        for (attempt in 0 until tries) {
+            if (SystemClock.elapsedRealtime() >= deadline) break
+            val pick = evalJson(
+                KAL_PICK_AIRPORT_JS.replace("__CODE__", jsLiteral(code))
+                    .replace("__CITIES__", cities.toString())
+                    .replace("__MODE__", jsLiteral("pick"))
+            )
+            last = pick
+            if (attempt == 0 || (pick != null && pick.optBoolean("clicked"))) {
+                steps.put(JSONObject().put("step", tag + "_" + field + "_" + attempt).put("result", pick ?: JSONObject.NULL))
+            }
+            if (pick != null && pick.optBoolean("clicked")) return pick
+            sleepQuietly(400L)
+        }
+        return last
+    }
+
+    /** v2.20: 자동완성 목록에 항목이 없을 때 '모든 지역 보기' → 지역/도시 이름으로 고르는 폴백 */
+    private fun pickAirportFromTotal(field: String, code: String, cities: JSONArray, deadline: Long, steps: JSONArray): JSONObject? {
+        if (SystemClock.elapsedRealtime() >= deadline) return null
+        val openTotal = evalJson(
+            KAL_AIRPORT_TOTAL_JS.replace("__MODE__", jsLiteral("open")).replace("__NAMES__", "[]")
+        )
+        steps.put(JSONObject().put("step", "total_open_" + field).put("result", openTotal ?: JSONObject.NULL))
         sleepQuietly(500L)
+        val region = JSONArray().put("대한민국").put("국내").put("한국")
+        val clickRegion = evalJson(
+            KAL_AIRPORT_TOTAL_JS.replace("__MODE__", jsLiteral("pick")).replace("__NAMES__", region.toString())
+        )
+        steps.put(JSONObject().put("step", "total_region_" + field).put("result", clickRegion ?: JSONObject.NULL))
+        sleepQuietly(450L)
+        val cityClick = evalJson(
+            KAL_AIRPORT_TOTAL_JS.replace("__MODE__", jsLiteral("pick")).replace("__NAMES__", cities.toString())
+        )
+        steps.put(JSONObject().put("step", "total_city_" + field).put("result", cityClick ?: JSONObject.NULL))
+        sleepQuietly(450L)
+        return pickAirportLoop(field, code, cities, deadline, steps, 3, "pick_total")
+    }
+
+    /** 출발지/도착지 버튼 → 검색 모달에서 코드·도시명으로 골라 클릭 */
+    private fun pickAirportModal(field: String, code: String, deadline: Long, steps: JSONArray): Boolean {
+        val opened = openFieldWithRetry(field, deadline, steps, 4)
+        // v2.20(모바일): 모달이 열리면서 KDS 컴포넌트(kds-autocomplete)가 지연 hydrate 됩니다.
+        //   자동완성 입력칸이 나타날 때까지 잠깐 기다립니다(최대 2.2초).
+        var ready = false
+        if (opened) {
+            val waitUntil = SystemClock.elapsedRealtime() + minOf(2200L, timeoutLeft(deadline))
+            while (SystemClock.elapsedRealtime() < waitUntil) {
+                val st = modalOpenState(field)
+                if (st != null && st.optBoolean("content_ready")) { ready = true; break }
+                sleepQuietly(300L)
+            }
+            steps.put(JSONObject().put("step", "airport_ready_" + field).put("ready", ready))
+        }
+        val cities = JSONArray(kalCityNames(code))
+        // 1차: 모달 검색칸에 공항 코드 입력(입력칸이 없으면 몇 번 더 확인)
+        var typed = false
+        for (attempt in 0 until 3) {
+            if (SystemClock.elapsedRealtime() >= deadline) break
+            val typedRes = evalJson(
+                KAL_PICK_AIRPORT_JS.replace("__CODE__", jsLiteral(code))
+                    .replace("__CITIES__", cities.toString())
+                    .replace("__MODE__", jsLiteral("type"))
+            )
+            steps.put(JSONObject().put("step", (if (attempt == 0) "type_" else "type_retry_") + field)
+                .put("result", typedRes ?: JSONObject.NULL))
+            if (typedRes != null && typedRes.optBoolean("typed")) { typed = true; break }
+            sleepQuietly(350L)
+        }
+        var pick: JSONObject? = null
+        // 검색칸이 없거나 입력하지 못했으면 목록 클릭 반복을 건너뛰고 바로 전체목록 폴백으로 갑니다(시간 절약).
+        if (typed || ready) {
+            // 2차: 목록에서 코드/도시명 항목 클릭(목록이 늦게 뜨는 경우를 대비해 몇 번 더 확인)
+            pick = pickAirportLoop(field, code, cities, deadline, steps, 5, "pick")
+            if (pick == null || !pick.optBoolean("clicked")) {
+                // 도시명으로 다시 입력한 뒤 재시도
+                val city = kalCityNames(code).firstOrNull()
+                if (city != null && SystemClock.elapsedRealtime() < deadline) {
+                    val typedCity = evalJson(
+                        KAL_PICK_AIRPORT_JS.replace("__CODE__", jsLiteral(city))
+                            .replace("__CITIES__", cities.toString())
+                            .replace("__MODE__", jsLiteral("type"))
+                    )
+                    steps.put(JSONObject().put("step", "type2_" + field).put("result", typedCity ?: JSONObject.NULL))
+                    sleepQuietly(450L)
+                    pick = pickAirportLoop(field, code, cities, deadline, steps, 4, "pick2")
+                }
+            }
+        }
+        // 3차: 전체 공항 목록(모든 지역 보기 → 지역 → 도시) 폴백
+        if (pick == null || !pick.optBoolean("clicked")) {
+            pick = pickAirportFromTotal(field, code, cities, deadline, steps)
+        }
+        sleepQuietly(400L)
         return pick?.optBoolean("clicked") == true
     }
 
@@ -1018,20 +1110,26 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
         return false
     }
 
-    /** 좌석 등급 버튼 → 모달/목록에서 등급 선택(실측: #seatModal 라디오 라벨 + '저장 및 닫기') */
+    /** 좌석 등급 버튼 → 모달/목록에서 등급 선택(데스크톱 라디오 라벨·모바일 kds-radio-group·'선택' 버튼) */
     private fun pickCabinModal(cabin: String, deadline: Long, steps: JSONArray): Boolean {
-        val open = evalJson(KAL_OPEN_FIELD_JS.replace("__FIELD__", jsLiteral("cabin")))
-        steps.put(JSONObject().put("step", "open_cabin").put("result", open ?: JSONObject.NULL))
-        if (open == null || !open.optBoolean("clicked")) return false
-        sleepQuietly(700L)
-        val pick = evalJson(KAL_PICK_CABIN_JS.replace("__CABIN__", jsLiteral(cabin)))
-        steps.put(JSONObject().put("step", "pick_cabin").put("result", pick ?: JSONObject.NULL))
+        openFieldWithRetry("cabin", deadline, steps, 3)
+        sleepQuietly(300L)
+        var pick: JSONObject? = null
+        // v2.20: 모바일은 모달을 연 뒤 라디오 그룹이 hydrate 될 때까지 조금 걸릴 수 있어 몇 번 더 시도합니다.
+        for (attempt in 0 until 4) {
+            if (SystemClock.elapsedRealtime() >= deadline) break
+            pick = evalJson(KAL_PICK_CABIN_JS.replace("__CABIN__", jsLiteral(cabin)))
+            steps.put(JSONObject().put("step", if (attempt == 0) "pick_cabin" else "pick_cabin_" + attempt)
+                .put("result", pick ?: JSONObject.NULL))
+            if (pick != null && pick.optBoolean("clicked")) break
+            sleepQuietly(400L)
+        }
         if (pick == null || !pick.optBoolean("clicked")) return false
         if (!pick.optBoolean("saved")) {
             // 구형 모달: 확인 버튼이 따로 있는 경우
             evalJson(KAL_CONFIRM_MODAL_JS)
         }
-        sleepQuietly(500L)
+        sleepQuietly(400L)
         return true
     }
 
@@ -1113,6 +1211,15 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
         }
         if (isBlockedPage()) return blockedError("kal_search", started)
 
+        // v2.20(모바일 실측): KDS 웹컴포넌트(kds-fromto_1·kds-dialog_1·kds-autocomplete_1)가
+        //   hydrate 되지 않은 채로 그려져 클릭·입력이 먹지 않는 경우가 있습니다.
+        //   정의가 있으면 업그레이드를 한 번 시도하고 준비 상태를 modal_steps 에 남깁니다.
+        val steps = JSONArray()
+        try {
+            val kick = evalJson(KAL_HYDRATE_KICK_JS)
+            if (kick != null) steps.put(JSONObject().put("step", "hydrate_kick").put("result", kick))
+        } catch (t: Throwable) { Log.w(TAG, "hydrate_kick 실패: " + t.message) }
+
         // v2.16: 버튼·모달·달력 구조를 단계별로 조작합니다(실측 스냅샷 2026-12-24).
         // 기존 input 직접 채우기를 먼저 시도하고, 못 채운 항목만 모달 단계로 보완합니다.
         val fillJs = KAL_SEARCH_FORM_JS
@@ -1126,7 +1233,6 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
             .replace("__INFANTS__", infants.toString())
             .replace("__CABIN__", jsLiteral(cabin))
         val fill = evalJson(fillJs) ?: JSONObject()
-        val steps = JSONArray()
         // 편도/왕복 라디오(id 실측: rdo-bookingType-ow/rt/mt)
         evalJson(KAL_TRIP_JS.replace("__TRIP__", jsLiteral(trip)))?.let { steps.put(it) }
         sleepQuietly(400L)
@@ -2643,13 +2749,6 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
         (function () {
           try {
             function norm(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); }
-            // v2.18 실측: 대한항공 예매 검색 폼(booking/search)은 KDS 웹컴포넌트 + shadow DOM 구조입니다.
-            //   출발지  kds-fromto → kds-fromto_1(shadow) → button.ui-fromto__button.-order1  "출발지 SEL 서울/모든 공항"
-            //   도착지  같은 shadow 안 두 번째 button.ui-fromto__button.-order3  "To 도착지"
-            //   가는 날  kds-dateinput → kds-dateinput_1(shadow) → button.ui-booking-tool__button "출발일 가는 날"
-            //   오는 날  같은 shadow 안 return 버튼
-            //   탑승객  kds-passenger → shadow → button.ui-booking-tool__button "성인 1 명 소아 0 명 유아 0 명"
-            //   좌석 등급 kds-class → shadow → button.ui-booking-tool__button.-selected
             function kids(el) {
               var c = (el && (el.children || el.childNodes)) || [];
               var out = [];
@@ -2706,9 +2805,44 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
               if (a === 'true') return false;
               return true;
             }
+            // v2.20: 사람이 누르는 것과 같은 순서(포인터·마우스·click)로 이벤트를 보냅니다.
+            //   모바일 Angular 래퍼(ke-kds-*)가 pointerdown/mousedown 에 반응하는 경우를 위해 함께 보냅니다.
+            function fire(el, type) {
+              try {
+                var Ctor = null;
+                if (type.indexOf('pointer') === 0 && typeof PointerEvent !== 'undefined') Ctor = PointerEvent;
+                else if (typeof MouseEvent !== 'undefined') Ctor = MouseEvent;
+                if (Ctor) el.dispatchEvent(new Ctor(type, { bubbles: true, cancelable: true, composed: true }));
+                else el.dispatchEvent(new Event(type, { bubbles: true, cancelable: true }));
+              } catch (e) { try { el.dispatchEvent(new Event(type, { bubbles: true, cancelable: true })); } catch (e2) {} }
+            }
+            function humanClick(el) {
+              try { if (el.scrollIntoView) el.scrollIntoView({ block: 'center' }); } catch (eS) {}
+              try { if (el.focus) el.focus(); } catch (eF) {}
+              fire(el, 'pointerdown'); fire(el, 'mousedown');
+              try { el.click(); } catch (eC) {}
+              fire(el, 'pointerup'); fire(el, 'mouseup');
+            }
+            // v2.18 실측: 대한항공 예매 검색 폼(booking/search)은 KDS 웹컴포넌트 + shadow DOM 구조입니다.
+            //   출발지  kds-fromto → kds-fromto_1(shadow) → button.ui-fromto__button.-order1  "출발지 SEL 서울/모든 공항"
+            //   도착지  같은 shadow 안 두 번째 button.ui-fromto__button.-order3  "To 도착지"
+            //   가는 날  kds-dateinput → kds-dateinput_1(shadow) → button.ui-booking-tool__button "출발일 가는 날"
+            //   오는 날  같은 shadow 안 return 버튼
+            //   탑승객  kds-passenger → shadow → button.ui-booking-tool__button "성인 1 명 소아 0 명 유아 0 명"
+            //   좌석 등급 kds-class → shadow → button.ui-booking-tool__button.-selected
+            // v2.20: 모바일 실측(2027-01-01 Z폴드8)에서는 kds-fromto_1 등이 hydrate 되기 전이라 그림자 버튼이 없습니다.
+            //   그래서 후보를 순서대로(그림자 버튼 → 모바일 컴포넌트 행 → 호스트 행 → 글자 폴백) 하나씩 눌러 보고
+            //   Kotlin 이 '__TRY__' 인덱스를 올려가며 모달이 열릴 때까지 시도합니다.
             var field = __FIELD__;
-            var out = { ok: true, step: 'open_field', field: field, clicked: false, label: '', via: '' };
+            var tryIdx = parseInt('__TRY__', 10);
+            if (isNaN(tryIdx) || tryIdx < 0) tryIdx = 0;
+            var out = { ok: true, step: 'open_field', field: field, clicked: false, label: '', via: '', try_index: tryIdx, total: 0 };
             var cands = [];
+            function addCand(el, label, via) {
+              if (!el) return;
+              for (var d = 0; d < cands.length; d++) { if (cands[d].el === el) return; }
+              cands.push({ el: el, label: label || '', via: via });
+            }
             var i;
             if (field === 'origin' || field === 'destination') {
               var ft = dq('button.ui-fromto__button');
@@ -2717,10 +2851,10 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
                 var tx = norm(vtext(ft[i]) || hostText(ft[i]));
                 var cls = ' ' + String(ft[i].className || '') + ' ';
                 if (field === 'origin' && (/^출발지/.test(tx) || cls.indexOf(' -order1 ') >= 0) && !/^To\b/.test(tx)) {
-                  cands.push({ el: ft[i], label: tx, via: 'kds_fromto' });
+                  addCand(ft[i], tx, 'kds_fromto');
                 }
                 if (field === 'destination' && (/^To\b/.test(tx) || /도착지/.test(tx) || cls.indexOf(' -order3 ') >= 0)) {
-                  cands.push({ el: ft[i], label: tx, via: 'kds_fromto' });
+                  addCand(ft[i], tx, 'kds_fromto');
                 }
               }
             } else if (field === 'depart' || field === 'return') {
@@ -2731,21 +2865,21 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
                 var bt = norm(vtext(btns[i]));
                 var inDate = /출발일|가는\s*날|오는\s*날/.test(ht) && !/탑승객|성인\s*\d|좌석\s*등급/.test(ht);
                 if (!inDate) continue;
-                if (field === 'depart' && (/출발일/.test(bt) || /가는\s*날/.test(bt))) cands.push({ el: btns[i], label: bt, via: 'kds_dateinput' });
-                if (field === 'return' && (/오는\s*날|귀국/.test(bt)) && !/출발일|가는\s*날/.test(bt)) cands.push({ el: btns[i], label: bt, via: 'kds_dateinput' });
+                if (field === 'depart' && (/출발일/.test(bt) || /가는\s*날/.test(bt))) addCand(btns[i], bt, 'kds_dateinput');
+                if (field === 'return' && (/오는\s*날|귀국/.test(bt)) && !/출발일|가는\s*날/.test(bt)) addCand(btns[i], bt, 'kds_dateinput');
               }
               if (!cands.length && field === 'depart') {
                 var dis = dq('kds-dateinput');
                 for (i = 0; i < dis.length; i++) {
                   var db = dqIn(dis[i], 'button.ui-booking-tool__button');
-                  if (db.length && usable(db[0])) { cands.push({ el: db[0], label: norm(vtext(db[0])) || '가는 날', via: 'kds_dateinput' }); break; }
+                  if (db.length && usable(db[0])) { addCand(db[0], norm(vtext(db[0])) || '가는 날', 'kds_dateinput'); break; }
                 }
               }
               if (!cands.length && field === 'return') {
                 var dis2 = dq('kds-dateinput');
                 for (i = 0; i < dis2.length; i++) {
                   var rb = dqIn(dis2[i], 'button.ui-booking-tool__button');
-                  if (rb.length > 1 && usable(rb[1])) { cands.push({ el: rb[1], label: norm(vtext(rb[1])) || '오는 날', via: 'kds_dateinput' }); break; }
+                  if (rb.length > 1 && usable(rb[1])) { addCand(rb[1], norm(vtext(rb[1])) || '오는 날', 'kds_dateinput'); break; }
                 }
               }
             } else if (field === 'cabin') {
@@ -2754,7 +2888,7 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
                 var cb = dqIn(ch[i], 'button.ui-booking-tool__button');
                 if (cb.length && usable(cb[0])) {
                   var cl = norm(vtext(cb[0])) || hostText(cb[0]) || '좌석 등급';
-                  cands.push({ el: cb[0], label: cl.slice(0, 40), via: 'kds_class' });
+                  addCand(cb[0], cl.slice(0, 40), 'kds_class');
                   break;
                 }
               }
@@ -2763,14 +2897,10 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
               for (i = 0; i < ph.length; i++) {
                 var pb = dqIn(ph[i], 'button.ui-booking-tool__button');
                 if (pb.length && usable(pb[0])) {
-                  cands.push({ el: pb[0], label: norm(vtext(pb[0])).slice(0, 40), via: 'kds_passenger' });
+                  addCand(pb[0], norm(vtext(pb[0])).slice(0, 40), 'kds_passenger');
                   break;
                 }
               }
-            }
-            if (cands.length) {
-              try { cands[0].el.click(); out.clicked = true; out.label = cands[0].label.slice(0, 60); out.via = cands[0].via; } catch (e) {}
-              return JSON.stringify(out);
             }
             // v2.19 실측(모바일 레이아웃 Z폴드8): 모바일 예매 폼은
             //   <div class="booking-gate__tool-basic -date / -passenger / -class"> 와
@@ -2788,21 +2918,31 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
                 for (var w = 0; w < list.length; w++) { if (hasCls(list[w], c)) r.push(list[w]); }
                 return r;
               }
-              function anyDialogOpen() {
-                var ds = dq('kds-dialog_1');
+              function scopeOf(f) {
+                var id = (f === 'origin' || f === 'destination') ? 'airportModal'
+                  : (f === 'cabin' ? 'seatModal' : (f === 'passenger' ? 'passengerModal' : 'quickCalendarModal'));
+                var sc = null;
+                try { sc = document.getElementById ? document.getElementById(id) : null; } catch (eS1) {}
+                if (!sc) { try { sc = document.querySelector('#' + id); } catch (eS2) {} }
+                return sc;
+              }
+              function dialogOpenIn(scopeEl) {
+                var ds = scopeEl ? dqIn(scopeEl, 'kds-dialog_1') : dq('kds-dialog_1');
                 for (var d = 0; d < ds.length; d++) {
                   var de = ds[d];
                   try {
                     var io = de.getAttribute ? String(de.getAttribute('is-open')) : '';
                     if (io === 'true') return true;
                     var rr = de.getBoundingClientRect ? de.getBoundingClientRect() : null;
-                    if (rr && rr.width > 2 && rr.height > 2) return true;
+                    if (rr && rr.width > 40 && rr.height > 40) return true;
                   } catch (e2) {}
                 }
                 return false;
               }
-              if (anyDialogOpen()) {
-                out.clicked = true; out.via = 'mobile_dialog_open'; out.label = 'open';
+              var scopeEl = scopeOf(field);
+              // v2.20: 날짜 달력은 모바일에서 -is-visible 로 늘 배치되어 있어 열림 판정에서 뺍니다(그냥 달력 셀을 누릅니다).
+              if (field !== 'depart' && field !== 'return' && dialogOpenIn(scopeEl)) {
+                out.clicked = true; out.via = 'mobile_dialog_open'; out.label = 'open'; out.total = cands.length;
                 return JSON.stringify(out);
               }
               var mFromto = dq('kds-fromto_1').concat(dq('kds-fromto'), withCls(dq('.booking-gate__tool-basic'), '-fromto'), dq('ke-kds-airport-selector'));
@@ -2814,14 +2954,13 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
               else if (field === 'depart' || field === 'return') mPicks = mDate;
               else if (field === 'cabin') mPicks = mClass;
               else if (field === 'passenger') mPicks = mPass;
-              if (mPicks.length) {
-                var mel = mPicks[0];
+              for (var mp = 0; mp < mPicks.length; mp++) {
+                var mel = mPicks[mp];
                 var mlabel = '';
                 try { mlabel = norm(vtext(mel)); } catch (e4) {}
-                if (!mlabel && mel.getAttribute) mlabel = norm(mel.getAttribute('aria-label') || '');
+                if (!mlabel && mel.getAttribute) { try { mlabel = norm(mel.getAttribute('aria-label') || ''); } catch (e5) {} }
                 if (!mlabel && mel.textContent) mlabel = norm(mel.textContent);
-                try { mel.click(); out.clicked = true; out.via = 'mobile_' + field; out.label = (mlabel || field).slice(0, 60); } catch (e3) {}
-                return JSON.stringify(out);
+                addCand(mel, (mlabel || '').slice(0, 60), 'mobile_' + field);
               }
             }
             // 폴백(구조가 다를 때): 글자·title·aria 로 버튼 찾기
@@ -2834,7 +2973,7 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
             };
             var list = pats[field] || [];
             var els = document.querySelectorAll('button, a, [role="button"], [tabindex]');
-            var best = null; var bestLen = 9999;
+            var best = null; var bestLen = 9999; var bestHay = '';
             for (var i2 = 0; i2 < els.length; i2++) {
               var el = els[i2];
               var t = norm(el.innerText || el.textContent || '');
@@ -2844,10 +2983,16 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
               var hay = t + ' ' + aria + ' ' + title;
               if (!hay || hay.length > 80) continue;
               for (var p = 0; p < list.length; p++) {
-                if (list[p].test(hay) && hay.length < bestLen) { best = el; bestLen = hay.length; out.label = hay.slice(0, 60); break; }
+                if (list[p].test(hay) && hay.length < bestLen) { best = el; bestLen = hay.length; bestHay = hay; break; }
               }
             }
-            if (best) { try { best.click(); out.clicked = true; out.via = 'legacy'; } catch (e3) {} }
+            if (best) addCand(best, bestHay.slice(0, 60), 'legacy');
+            out.total = cands.length;
+            if (!cands.length || tryIdx >= cands.length) return JSON.stringify(out);
+            var pick = cands[tryIdx];
+            out.via = pick.via;
+            out.label = (pick.label || field).slice(0, 60);
+            try { humanClick(pick.el); out.clicked = true; } catch (e) {}
             return JSON.stringify(out);
           } catch (e) { return JSON.stringify({ ok: false, step: 'open_field', clicked: false, error: String(e) }); }
         })()
@@ -2861,6 +3006,8 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
             // v2.18 실측(공항 검색 모달 #airportModal):
             //   kds-autocomplete → kds-autocomplete_1(shadow) → input.ui-form-field__item-element(role=combobox, placeholder="도시, 공항")
             //   결과: 같은 shadow 안 ul.ui-autocomplete__list > li.ui-autocomplete__list-item[role="option"]  "서울/김포, 대한민국 GMP"
+            // v2.20 실측(모바일 Z폴드8): 모달을 열어도 kds-autocomplete_1 이 아직 hydrate 되지 않으면 입력칸이 없습니다.
+            //   → 모달(#airportModal) 안쪽을 shadow 경계까지 훑어 입력칸을 찾고, 없으면 문서 전체(깊은 탐색)에서 찾습니다.
             function kids(el) {
               var c = (el && (el.children || el.childNodes)) || [];
               var out = [];
@@ -2906,84 +3053,146 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
                 var desc = proto && Object.getOwnPropertyDescriptor ? Object.getOwnPropertyDescriptor(proto, 'value') : null;
                 if (desc && desc.set) desc.set.call(el, s); else el.value = s;
               } catch (e) { try { el.value = s; } catch (e2) {} }
+              try { if (String(el.value) !== s && el.setAttribute) el.setAttribute('value', s); } catch (e5) {}
               try {
-                el.dispatchEvent(new Event('input', { bubbles: true }));
-                el.dispatchEvent(new Event('change', { bubbles: true }));
-                el.dispatchEvent(new Event('keyup', { bubbles: true }));
+                var Ev = (typeof InputEvent !== 'undefined') ? InputEvent : Event;
+                el.dispatchEvent(new Ev('input', { bubbles: true, composed: true, data: s, inputType: 'insertText' }));
+              } catch (eI) { try { el.dispatchEvent(new Event('input', { bubbles: true })); } catch (eI2) {} }
+              try { el.dispatchEvent(new Event('change', { bubbles: true })); } catch (e3) {}
+              try { el.dispatchEvent(new Event('keyup', { bubbles: true })); } catch (e4) {}
+              return true;
+            }
+            function typeInto(el, s) {
+              try { if (el.focus) el.focus(); } catch (e0) {}
+              try { el.dispatchEvent(new Event('focusin', { bubbles: true })); } catch (e1) {}
+              try { if (String(el.value || '') !== '') setInput(el, ''); } catch (e2) {}
+              setInput(el, s);
+              try {
+                var last = String(s).slice(-1);
+                if (typeof KeyboardEvent !== 'undefined') {
+                  el.dispatchEvent(new KeyboardEvent('keydown', { key: last, bubbles: true, cancelable: true }));
+                  el.dispatchEvent(new KeyboardEvent('keyup', { key: last, bubbles: true, cancelable: true }));
+                }
               } catch (e3) {}
               return true;
             }
+            function humanClick(el) {
+              try { if (el.scrollIntoView) el.scrollIntoView({ block: 'center' }); } catch (eS) {}
+              try { if (el.focus) el.focus(); } catch (eF) {}
+              try {
+                var PC = (typeof PointerEvent !== 'undefined') ? PointerEvent : null;
+                if (PC) el.dispatchEvent(new PC('pointerdown', { bubbles: true, cancelable: true, composed: true }));
+                else if (typeof MouseEvent !== 'undefined') el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+              } catch (eP) {}
+              try { el.click(); } catch (eC) {}
+              try {
+                if (typeof MouseEvent !== 'undefined') el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+              } catch (eU) {}
+            }
+            function isTextInput(el) {
+              var t = String((el.getAttribute && el.getAttribute('type')) || 'text').toLowerCase();
+              if (t === 'hidden' || t === 'radio' || t === 'checkbox' || t === 'password' || t === 'button' || t === 'submit') return false;
+              return true;
+            }
+            function looksVisible(el) {
+              try {
+                var r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+                if (r && r.width < 2 && r.height < 2) return false;
+                var st = window.getComputedStyle ? window.getComputedStyle(el) : null;
+                if (st && (st.display === 'none' || st.visibility === 'hidden')) return false;
+              } catch (e) {}
+              return true;
+            }
             var code = __CODE__, cities = __CITIES__, mode = __MODE__;
-            var out = { ok: true, step: 'pick_airport', mode: mode, code: code, clicked: false, typed: false, label: '', via: '' };
+            var out = { ok: true, step: 'pick_airport', mode: mode, code: code, clicked: false, typed: false, label: '', via: '', scope: '' };
+            var root = document.documentElement || document.body || document;
             var modal = null;
             try { modal = document.querySelector('#airportModal'); } catch (e0) {}
+            if (!modal) { try { modal = document.querySelector('ke-kds-common-airport-layer'); } catch (e0b) {} }
+            if (modal) out.scope = 'airportModal';
             if (mode === 'type') {
-              if (modal) {
-                var mins = dqIn(modal, 'input');
-                for (var mi = 0; mi < mins.length; mi++) {
-                  var mel = mins[mi];
-                  var mtype = String((mel.getAttribute && mel.getAttribute('type')) || 'text').toLowerCase();
-                  if (mtype === 'hidden' || mtype === 'radio' || mtype === 'checkbox' || mtype === 'password') continue;
-                  var mmeta = norm([(mel.getAttribute && mel.getAttribute('placeholder')) || '', (mel.getAttribute && mel.getAttribute('aria-label')) || '',
-                    (mel.getAttribute && mel.getAttribute('role')) || ''].join(' '));
-                  if (mel.getAttribute && mel.getAttribute('role') === 'combobox' || /도시|공항|검색|Search/i.test(mmeta)) {
-                    setInput(mel, code);
-                    out.typed = true; out.via = 'kds_autocomplete'; out.label = mmeta.slice(0, 60);
-                    return JSON.stringify(out);
+              var target = null;
+              var scopes = [];
+              if (modal) scopes.push(modal);
+              scopes.push(root);
+              for (var si = 0; si < scopes.length && !target; si++) {
+                var ins = dqIn(scopes[si], 'input');
+                var fallback = null;
+                for (var i = 0; i < ins.length; i++) {
+                  var el = ins[i];
+                  if (!isTextInput(el)) continue;
+                  var role = String((el.getAttribute && el.getAttribute('role')) || '').toLowerCase();
+                  var meta = norm([(el.getAttribute && el.getAttribute('placeholder')) || '', (el.getAttribute && el.getAttribute('aria-label')) || '',
+                    (el.getAttribute && el.getAttribute('class')) || '', role].join(' '));
+                  var nameHit = (role === 'combobox') || /ui-form-field__item-element|도시|공항|검색|Search/i.test(meta);
+                  if (nameHit) {
+                    if (looksVisible(el)) { target = el; out.via = (si === 0) ? 'kds_autocomplete' : 'doc_autocomplete'; out.label = meta.slice(0, 60); break; }
+                  } else if (!fallback && looksVisible(el)) {
+                    fallback = el;
                   }
                 }
+                if (!target && fallback) { target = fallback; out.via = (si === 0) ? 'modal_input' : 'doc_input'; out.label = 'input'; }
               }
-              var ins = document.querySelectorAll('input');
-              for (var i = 0; i < ins.length; i++) {
-                var el = ins[i];
-                var type = String((el.getAttribute && el.getAttribute('type')) || 'text').toLowerCase();
-                if (type === 'hidden' || type === 'radio' || type === 'checkbox' || type === 'password') continue;
-                var meta = norm([el.getAttribute ? (el.getAttribute('placeholder') || '') : '',
-                  el.getAttribute ? (el.getAttribute('aria-label') || '') : '',
-                  el.getAttribute ? (el.getAttribute('title') || '') : ''].join(' '));
-                if (!/검색|출발지|도착지|도시|공항|Search/i.test(meta) && ins.length > 3) continue;
-                setInput(el, code);
-                out.typed = true; out.label = meta.slice(0, 60);
-                break;
+              if (target) {
+                try { typeInto(target, code); } catch (eT) { return JSON.stringify({ ok: false, step: 'pick_airport', mode: mode, typed: false, clicked: false, error: String(eT) }); }
+                out.typed = true;
+                return JSON.stringify(out);
+              }
+              // 아주 오래된 폴백: light DOM 의 검색 input (모달 id 가 없을 때)
+              var light = document.querySelectorAll('input');
+              for (var j = 0; j < light.length; j++) {
+                var le = light[j];
+                if (!isTextInput(le)) continue;
+                var lmeta = norm([(le.getAttribute && le.getAttribute('placeholder')) || '', (le.getAttribute && le.getAttribute('aria-label')) || '',
+                  (le.getAttribute && le.getAttribute('title')) || ''].join(' '));
+                if (!/검색|출발지|도착지|도시|공항|Search/i.test(lmeta) && light.length > 3) continue;
+                typeInto(le, code);
+                out.typed = true; out.label = lmeta.slice(0, 60); out.via = 'light_input';
+                return JSON.stringify(out);
               }
               return JSON.stringify(out);
             }
-            var codeRe = new RegExp('(^|[^A-Z])' + code + '([^A-Z]|$)');
-            var pool = [];
-            if (modal) pool = dqIn(modal, '[role="option"], .ui-autocomplete__list-item');
-            var best = null; var bestScore = -1; var bestLen = 9999;
-            for (var k = 0; k < pool.length; k++) {
-              var t = norm(pool[k].innerText || pool[k].textContent || vtext(pool[k]));
-              if (!t || t.length > 90) continue;
-              var score = -1;
-              if (codeRe.test(t)) score = 2;
-              else {
-                for (var c = 0; c < cities.length; c++) { if (cities[c] && t.indexOf(cities[c]) >= 0) { score = 1; break; } }
+            var codeRe = new RegExp('(^|[^A-Z])' + String(code).toUpperCase() + '([^A-Z]|$)');
+            function scoreOf(t) {
+              if (!t || t.length > 90) return -1;
+              if (codeRe.test(String(t).toUpperCase())) return 2;
+              for (var c = 0; c < cities.length; c++) { if (cities[c] && t.indexOf(cities[c]) >= 0) return 1; }
+              return -1;
+            }
+            var scopes2 = [];
+            if (modal) scopes2.push(modal);
+            scopes2.push(root);
+            var best = null; var bestScore = -1; var bestLen = 9999; var bestVia = '';
+            // 1) 자동완성 목록 항목([role=option]·ui-autocomplete__list-item)
+            for (var s2 = 0; s2 < scopes2.length && !best; s2++) {
+              var pool = dqIn(scopes2[s2], '[role="option"], .ui-autocomplete__list-item, li.ui-autocomplete__list-item');
+              for (var k = 0; k < pool.length; k++) {
+                var t = norm(pool[k].innerText || pool[k].textContent || vtext(pool[k]));
+                var sc = scoreOf(t);
+                if (sc < 0) continue;
+                if (sc > bestScore || (sc === bestScore && t.length < bestLen)) { best = pool[k]; bestScore = sc; bestLen = t.length; bestVia = 'kds_autocomplete'; out.label = t.slice(0, 60); }
               }
-              if (score < 0) continue;
-              if (score > bestScore || (score === bestScore && t.length < bestLen)) { best = pool[k]; bestScore = score; bestLen = t.length; out.label = t.slice(0, 60); }
+            }
+            // 2) 폴백: 모달 안의 버튼·링크·li 글자에서 코드/도시명 찾기
+            if (!best) {
+              for (var s3 = 0; s3 < scopes2.length && !best; s3++) {
+                var els2 = dqIn(scopes2[s3], 'button, a, [role="button"], [role="option"], li');
+                bestScore = -1;
+                for (var k2 = 0; k2 < els2.length; k2++) {
+                  var t2 = norm(els2[k2].innerText || els2[k2].textContent || '');
+                  var sc2 = scoreOf(t2);
+                  if (sc2 < 0) continue;
+                  if (sc2 > bestScore || (sc2 === bestScore && best && t2.length < bestLen)) {
+                    best = els2[k2]; bestScore = sc2; bestLen = t2.length; bestVia = 'option_text'; out.label = t2.slice(0, 60);
+                  }
+                }
+                if (best) break;
+              }
             }
             if (best) {
-              try { best.click(); out.clicked = true; out.via = 'kds_autocomplete'; } catch (e2) {}
+              try { humanClick(best); out.clicked = true; out.via = bestVia; } catch (e2) {}
               return JSON.stringify(out);
             }
-            var els = document.querySelectorAll('button, a, [role="button"], [role="option"], li');
-            best = null; bestScore = -1;
-            for (var k2 = 0; k2 < els.length; k2++) {
-              var t2 = norm(els[k2].innerText || els[k2].textContent || '');
-              if (!t2 || t2.length > 90) continue;
-              var score2 = -1;
-              if (codeRe.test(t2)) score2 = 2;
-              else {
-                for (var c2 = 0; c2 < cities.length; c2++) {
-                  if (cities[c2] && t2.indexOf(cities[c2]) >= 0) { score2 = 1; break; }
-                }
-              }
-              if (score2 > bestScore || (score2 === bestScore && best && t2.length < norm(best.innerText || best.textContent || '').length)) {
-                if (score2 >= 0) { best = els[k2]; bestScore = score2; out.label = t2.slice(0, 60); }
-              }
-            }
-            if (best) { try { best.click(); out.clicked = true; } catch (e3) {} }
             return JSON.stringify(out);
           } catch (e) { return JSON.stringify({ ok: false, step: 'pick_airport', clicked: false, error: String(e) }); }
         })()
@@ -3202,6 +3411,8 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
             function norm(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); }
             // v2.18 실측(좌석 등급 모달 #seatModal): 라디오 input.ui-radio__input + label.ui-radio__label '일반석'/'프레스티지석'/'일등석',
             //   저장 버튼은 button.ui-dialog__button-close "저장 및 닫기".
+            // v2.20(모바일): 모바일 모달은 kds-radio-group·kds-switch·kds-button '선택' 구조일 수 있고,
+            //   hydrate 전에는 라벨이 없을 수 있어 모달을 shadow 경계까지 훑어(깊은 탐색) 찾습니다.
             function kids(el) {
               var c = (el && (el.children || el.childNodes)) || [];
               var out = [];
@@ -3227,21 +3438,47 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
               }
               return res;
             }
+            function vtext(el) {
+              var out = '';
+              var c = (el && el.childNodes) || [];
+              for (var i = 0; i < c.length; i++) {
+                var n = c[i];
+                if (!n) continue;
+                if (n.nodeType === 3) { out += String(n.textContent || ''); continue; }
+                if (n.nodeType && n.nodeType !== 1) continue;
+                var cls = ' ' + String(n.className || '') + ' ';
+                if (cls.indexOf(' _hidden ') >= 0) continue;
+                out += ' ' + vtext(n);
+              }
+              return out;
+            }
+            function humanClick(el) {
+              try { if (el.scrollIntoView) el.scrollIntoView({ block: 'center' }); } catch (eS) {}
+              try { if (el.focus) el.focus(); } catch (eF) {}
+              try { el.click(); } catch (eC) {}
+            }
             var cabin = __CABIN__;
             var want = cabin === 'FIRST' ? /^(일등석|일등|First)(\s*클래스)?$/i
               : (cabin === 'PRESTIGE' ? /^(프레스티지석?|비즈니스|Prestige|Business)(\s*클래스)?$/i
               : /^(일반석|이코노미|Economy|모든\s*클래스)(\s*클래스)?$/i);
             var out = { ok: true, step: 'pick_cabin', cabin: cabin, clicked: false, label: '', saved: false, via: '' };
+            var root = document.documentElement || document.body || document;
             var modal = null;
             try { modal = document.querySelector('#seatModal'); } catch (e0) {}
             if (!modal) { try { modal = document.querySelector('#bookingSeatModal'); } catch (e0b) {} }
+            if (!modal) {
+              try {
+                var deepM = dqIn(root, '#seatModal, #bookingSeatModal, .ui-class__dialog');
+                if (deepM.length) modal = deepM[0];
+              } catch (e0c) {}
+            }
             if (modal) {
-              var labels = dqIn(modal, 'label.ui-radio__label, label');
+              var labels = dqIn(modal, 'label.ui-radio__label, label, [role="radio"], li, button, span, kds-radio-group_1');
               for (var i = 0; i < labels.length; i++) {
-                var t = norm(labels[i].innerText || labels[i].textContent || '');
+                var t = norm(vtext(labels[i]) || labels[i].textContent || '');
                 if (!t || t.length > 20) continue;
                 if (want.test(t)) {
-                  try { labels[i].click(); out.clicked = true; out.label = t; out.via = 'kds_seat_modal'; } catch (e) {}
+                  try { humanClick(labels[i]); out.clicked = true; out.label = t; out.via = 'kds_seat_modal'; } catch (e) {}
                   break;
                 }
               }
@@ -3250,30 +3487,30 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
                 for (var r = 0; r < radios.length; r++) {
                   var rv = String((radios[r].getAttribute && radios[r].getAttribute('value')) || '');
                   if (/^(ECONOMY|PRESTIGE|FIRST)$/i.test(rv) && rv.toUpperCase() === cabin) {
-                    try { radios[r].click(); out.clicked = true; out.label = rv; out.via = 'kds_seat_radio'; } catch (e2) {}
+                    try { humanClick(radios[r]); out.clicked = true; out.label = rv; out.via = 'kds_seat_radio'; } catch (e2) {}
                     break;
                   }
                 }
               }
               if (out.clicked) {
-                // 등급을 고른 뒤 '저장 및 닫기' 로 모달을 닫습니다.
-                var saveBtns = dqIn(modal, 'button');
+                // 등급을 고른 뒤 '저장 및 닫기' / '선택' / '확인' 으로 모달을 닫습니다.
+                var saveBtns = dqIn(modal, 'button, [role="button"], kds-button_1 button');
                 for (var s = 0; s < saveBtns.length; s++) {
-                  var st = norm(saveBtns[s].innerText || saveBtns[s].textContent || '') + ' ' +
+                  var st = norm(vtext(saveBtns[s]) || saveBtns[s].textContent || '') + ' ' +
                     norm(saveBtns[s].getAttribute ? (saveBtns[s].getAttribute('aria-label') || '') : '');
-                  if (/저장\s*및\s*닫기|저장|적용|선택\s*완료|확인|Apply|Save|Done/i.test(st) && st.length <= 30) {
-                    try { saveBtns[s].click(); out.saved = true; break; } catch (e3) {}
+                  if (/저장\s*및\s*닫기|저장|적용|선택\s*완료|선택|확인|Apply|Save|Done/i.test(st) && st.length <= 30) {
+                    try { humanClick(saveBtns[s]); out.saved = true; break; } catch (e3) {}
                   }
                 }
               }
               return JSON.stringify(out);
             }
-            var els = document.querySelectorAll('button, a, [role="button"], [role="radio"], li, label');
+            var els = dqIn(root, 'button, a, [role="button"], [role="radio"], li, label, span, div');
             for (var k = 0; k < els.length; k++) {
-              var t2 = norm(els[k].innerText || els[k].textContent || '');
+              var t2 = norm(vtext(els[k]) || els[k].textContent || '');
               if (!t2 || t2.length > 20) continue;
               if (want.test(t2)) {
-                try { els[k].click(); out.clicked = true; out.label = t2; } catch (e4) {}
+                try { humanClick(els[k]); out.clicked = true; out.label = t2; } catch (e4) {}
                 break;
               }
             }
@@ -3333,6 +3570,245 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
             }
             return JSON.stringify(out);
           } catch (e) { return JSON.stringify({ ok: false, step: 'confirm_modal', clicked: false, error: String(e) }); }
+        })()
+    """.trimIndent()
+
+    /** v2.20 모달 열림·준비 상태 확인(모바일 지연 hydrate 포함) */
+    private val KAL_MODAL_OPEN_JS = """
+        (function () {
+          try {
+            // v2.20: 모달이 실제로 열렸는지 확인합니다(모바일 kds-dialog_1 이 hydrate 되기 전에도 is-open·크기로 판정).
+            function kids(el) {
+              var c = (el && (el.children || el.childNodes)) || [];
+              var out = [];
+              for (var i = 0; i < c.length; i++) { var n = c[i]; if (!n) continue; if (n.nodeType && n.nodeType !== 1) continue; out.push(n); }
+              return out;
+            }
+            function deepAll(root, acc) {
+              acc = acc || [];
+              var c = kids(root);
+              for (var i = 0; i < c.length; i++) {
+                var el = c[i];
+                acc.push(el);
+                if (el.shadowRoot) deepAll(el.shadowRoot, acc);
+                deepAll(el, acc);
+              }
+              return acc;
+            }
+            function dqIn(root, sel) {
+              var all = deepAll(root, []);
+              var res = [];
+              for (var i = 0; i < all.length; i++) {
+                try { if (all[i].matches && all[i].matches(sel)) res.push(all[i]); } catch (e) {}
+              }
+              return res;
+            }
+            var field = __FIELD__;
+            var scopeId = (field === 'origin' || field === 'destination') ? 'airportModal'
+              : (field === 'cabin' ? 'seatModal' : (field === 'passenger' ? 'passengerModal' : 'quickCalendarModal'));
+            var scope = null;
+            try { scope = document.getElementById ? document.getElementById(scopeId) : null; } catch (e0) {}
+            if (!scope) { try { scope = document.querySelector('#' + scopeId); } catch (e0b) {} }
+            var out = { ok: true, step: 'modal_open', field: field, scope: scopeId, found_scope: !!scope,
+              open: false, via: '', content_ready: false, hydrated: 0 };
+            if (!scope) scope = document.documentElement || document.body || document;
+            var d1 = dqIn(scope, 'kds-dialog_1');
+            for (var i = 0; i < d1.length; i++) {
+              var e = d1[i];
+              try {
+                var io = e.getAttribute ? String(e.getAttribute('is-open')) : '';
+                if (io === 'true') { out.open = true; if (!out.via) out.via = 'is_open_true'; }
+              } catch (e1) {}
+              try {
+                var r = e.getBoundingClientRect ? e.getBoundingClientRect() : null;
+                if (r && r.width > 40 && r.height > 40) { out.open = true; if (!out.via) out.via = 'dialog_rect'; }
+              } catch (e2) {}
+              try { if ((' ' + String(e.className || '') + ' ').indexOf(' hydrated ') >= 0) out.hydrated++; } catch (e3) {}
+            }
+            if (!out.open) {
+              var panels = dqIn(scope, '.ui-dialog__panel, .ui-dialog');
+              for (var p = 0; p < panels.length; p++) {
+                try {
+                  var pr = panels[p].getBoundingClientRect ? panels[p].getBoundingClientRect() : null;
+                  if (pr && pr.width > 100 && pr.height > 100) { out.open = true; out.via = 'panel_rect'; break; }
+                } catch (e4) {}
+              }
+            }
+            if (field === 'origin' || field === 'destination') {
+              var ins = dqIn(scope, 'input');
+              for (var k = 0; k < ins.length; k++) {
+                var t = String((ins[k].getAttribute && ins[k].getAttribute('type')) || 'text').toLowerCase();
+                if (t === 'hidden' || t === 'radio' || t === 'checkbox' || t === 'password' || t === 'button' || t === 'submit') continue;
+                out.content_ready = true; break;
+              }
+            } else if (field === 'cabin') {
+              var opts = dqIn(scope, 'label, input[type="radio"], [role="radio"], kds-radio-group_1');
+              out.content_ready = opts.length > 0;
+            } else if (field === 'depart' || field === 'return') {
+              out.content_ready = dqIn(scope, 'td.ui-datepicker__td').length > 0;
+            } else {
+              out.content_ready = out.open;
+            }
+            return JSON.stringify(out);
+          } catch (e) { return JSON.stringify({ ok: false, step: 'modal_open', error: String(e), open: false, content_ready: false }); }
+        })()
+    """.trimIndent()
+
+    /** v2.20 KDS 웹컴포넌트 업그레이드 시도·준비 상태 */
+    private val KAL_HYDRATE_KICK_JS = """
+        (function () {
+          try {
+            // v2.20: 모바일 예매 화면의 KDS 웹컴포넌트(kds-fromto_1·kds-dialog_1·kds-autocomplete_1 등)가
+            //   hydrate 되지 않은 채로 그려질 때가 있습니다(2027-01-01 Z폴드8 실측: hydrated 요소 3개뿐).
+            //   정의가 이미 등록돼 있으면 customElements.upgrade 로 업그레이드를 한 번 시도하고,
+            //   준비 상태(그림자 버튼·자동완성 입력칸·hydrated 수)를 돌려줍니다.
+            function kids(el) {
+              var c = (el && (el.children || el.childNodes)) || [];
+              var out = [];
+              for (var i = 0; i < c.length; i++) { var n = c[i]; if (!n) continue; if (n.nodeType && n.nodeType !== 1) continue; out.push(n); }
+              return out;
+            }
+            function deepAll(root, acc) {
+              acc = acc || [];
+              var c = kids(root);
+              for (var i = 0; i < c.length; i++) {
+                var el = c[i];
+                acc.push(el);
+                if (el.shadowRoot) deepAll(el.shadowRoot, acc);
+                deepAll(el, acc);
+              }
+              return acc;
+            }
+            function dqIn(root, sel) {
+              var all = deepAll(root, []);
+              var res = [];
+              for (var i = 0; i < all.length; i++) {
+                try { if (all[i].matches && all[i].matches(sel)) res.push(all[i]); } catch (e) {}
+              }
+              return res;
+            }
+            var out = { ok: true, defined: [], upgraded: 0, hydrated: 0, fromto_button: 0, autocomplete_input: 0, mobile: false };
+            var ce = null;
+            try { if (typeof customElements !== 'undefined') ce = customElements; } catch (e0) {}
+            if (!ce) { try { if (window && window.customElements) ce = window.customElements; } catch (e0b) {} }
+            var tags = ['kds-fromto_1', 'kds-dialog_1', 'kds-autocomplete_1', 'kds-class_1', 'kds-dateinput_1',
+              'kds-passenger_1', 'kds-radio-group_1', 'kds-spin-button_1', 'kds-link_1', 'kds-button_1'];
+            if (ce && ce.get) {
+              for (var i = 0; i < tags.length; i++) {
+                try { if (ce.get(tags[i])) out.defined.push(tags[i]); } catch (e1) {}
+              }
+            }
+            if (ce && ce.upgrade) {
+              var roots = [];
+              try { roots.push(document.body || document.documentElement); } catch (e2) {}
+              var ids = ['airportModal', 'quickCalendarModal', 'seatModal', 'passengerModal'];
+              for (var r = 0; r < ids.length; r++) {
+                try {
+                  var el = document.getElementById ? document.getElementById(ids[r]) : null;
+                  if (!el) { try { el = document.querySelector('#' + ids[r]); } catch (eQ) {} }
+                  if (el) roots.push(el);
+                } catch (e3) {}
+              }
+              for (var q = 0; q < roots.length; q++) {
+                try { ce.upgrade(roots[q]); out.upgraded++; } catch (e4) {}
+              }
+            }
+            var root = document.documentElement || document.body || document;
+            out.hydrated = dqIn(root, '.hydrated').length;
+            out.fromto_button = dqIn(root, 'button.ui-fromto__button').length;
+            out.autocomplete_input = dqIn(root, 'input[role="combobox"], input.ui-form-field__item-element').length;
+            out.mobile = dqIn(root, '.booking-gate__tool-basic').length > 0 || dqIn(root, '._mo-hidden').length > 0;
+            return JSON.stringify(out);
+          } catch (e) { return JSON.stringify({ ok: false, error: String(e) }); }
+        })()
+    """.trimIndent()
+
+    /** v2.20 공항 전체 목록(모든 지역 보기) 폴백 */
+    private val KAL_AIRPORT_TOTAL_JS = """
+        (function () {
+          try {
+            // v2.20: 공항 자동완성 목록에서 못 골랐을 때의 폴백 — 모달 아래 "모든 지역 보기" → 지역/도시 이름 클릭.
+            function norm(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); }
+            function kids(el) {
+              var c = (el && (el.children || el.childNodes)) || [];
+              var out = [];
+              for (var i = 0; i < c.length; i++) { var n = c[i]; if (!n) continue; if (n.nodeType && n.nodeType !== 1) continue; out.push(n); }
+              return out;
+            }
+            function deepAll(root, acc) {
+              acc = acc || [];
+              var c = kids(root);
+              for (var i = 0; i < c.length; i++) {
+                var el = c[i];
+                acc.push(el);
+                if (el.shadowRoot) deepAll(el.shadowRoot, acc);
+                deepAll(el, acc);
+              }
+              return acc;
+            }
+            function dqIn(root, sel) {
+              var all = deepAll(root, []);
+              var res = [];
+              for (var i = 0; i < all.length; i++) {
+                try { if (all[i].matches && all[i].matches(sel)) res.push(all[i]); } catch (e) {}
+              }
+              return res;
+            }
+            function vtext(el) {
+              var out = '';
+              var c = (el && el.childNodes) || [];
+              for (var i = 0; i < c.length; i++) {
+                var n = c[i];
+                if (!n) continue;
+                if (n.nodeType === 3) { out += String(n.textContent || ''); continue; }
+                if (n.nodeType && n.nodeType !== 1) continue;
+                var cls = ' ' + String(n.className || '') + ' ';
+                if (cls.indexOf(' _hidden ') >= 0) continue;
+                out += ' ' + vtext(n);
+              }
+              return out;
+            }
+            function humanClick(el) {
+              try { if (el.scrollIntoView) el.scrollIntoView({ block: 'center' }); } catch (eS) {}
+              try { if (el.focus) el.focus(); } catch (eF) {}
+              try { el.click(); } catch (eC) {}
+            }
+            var mode = __MODE__;
+            var names = __NAMES__;
+            var out = { ok: true, step: 'airport_total', mode: mode, clicked: false, label: '', via: 'total_airport' };
+            var scope = null;
+            try { scope = document.querySelector('#airportModal'); } catch (e0) {}
+            if (!scope) { try { scope = document.querySelector('ke-kds-common-airport-layer'); } catch (e0b) {} }
+            if (!scope) scope = document.documentElement || document.body || document;
+            if (mode === 'open') {
+              var els = dqIn(scope, 'button, a, [role="button"], span, div');
+              var best = null; var bestLen = 9999; var bestT = '';
+              for (var i = 0; i < els.length; i++) {
+                var t = norm(vtext(els[i]));
+                if (!t || t.length > 30) continue;
+                if (/^(모든\s*지역\s*보기|대한항공\s*취항지\s*보기|지역과\s*도시\s*선택)$/.test(t) && t.length < bestLen) { best = els[i]; bestLen = t.length; bestT = t; }
+              }
+              if (best) { humanClick(best); out.clicked = true; out.label = bestT; }
+              return JSON.stringify(out);
+            }
+            var els2 = dqIn(scope, 'button, a, [role="button"], li, span, div, label');
+            var pick = null; var pickLen = 9999; var pickT = ''; var pickScore = -1;
+            for (var k = 0; k < els2.length; k++) {
+              var t2 = norm(vtext(els2[k]));
+              if (!t2 || t2.length > 24) continue;
+              var sc = -1;
+              for (var n = 0; n < names.length; n++) {
+                var nm = String(names[n] || '');
+                if (!nm) continue;
+                if (t2 === nm) { sc = Math.max(sc, 2); }
+                else if (t2.indexOf(nm) >= 0) { sc = Math.max(sc, 1); }
+              }
+              if (sc < 0) continue;
+              if (sc > pickScore || (sc === pickScore && t2.length < pickLen)) { pick = els2[k]; pickLen = t2.length; pickT = t2; pickScore = sc; }
+            }
+            if (pick) { humanClick(pick); out.clicked = true; out.label = pickT; }
+            return JSON.stringify(out);
+          } catch (e) { return JSON.stringify({ ok: false, step: 'airport_total', clicked: false, error: String(e) }); }
         })()
     """.trimIndent()
 

@@ -1,3 +1,29 @@
+# 빌드 메모 (v2.20 대한항공 모바일 kal-search 보정 — 공개 배포 APK 로컬 빌드)
+
+v2.19 실기기(`job_20270101_183504_0401`)에서 `kal-search` 가 `open_origin` 뒤 `search_form_not_filled` 로 끝난 것을
+모바일 KDS 웹컴포넌트의 지연 hydrate 문제로 보고 보정했습니다.
+`android-app/local-script.properties` 가 없는(설정값 빈) 상태로 빌드했습니다 — `BuildConfig.SCRIPT_URL`/`SCRIPT_TOKEN` 빈 값.
+
+- 변경: `KoreanAirWebEngine.kt` — 신규 `KAL_MODAL_OPEN_JS`·`KAL_HYDRATE_KICK_JS`·`KAL_AIRPORT_TOTAL_JS`,
+  `KAL_OPEN_FIELD_JS` 후보 순회(`__TRY__`)·포인터/마우스 이벤트·모달 범위 판정, `KAL_PICK_AIRPORT_JS` 깊은 탐색 입력/선택,
+  `KAL_PICK_CABIN_JS` 깊은 탐색·`선택` 버튼, Kotlin `modalOpenState`·`openFieldWithRetry`·`pickAirportLoop`·
+  `pickAirportFromTotal`, `pickAirportModal`(2.2초 hydrate 대기·입력·선택·도시명 재입력·전체목록 폴백), `pickCabinModal`(재시도), 
+  `searchLocked` `hydrate_kick` 단계. `js-tests/run_koreanair_tests.py` [K19] 19검사 추가, 버전 검사 2.20/29 로 갱신
+  (run_tests.py·run_naver_tests.py 포함). `app/build.gradle.kts` `versionCode` 28 → **29**, `versionName` "2.19" → **"2.20"**
+- 빌드: `JAVA_HOME=/workspace/.android-build/jdk-17.0.21.1+2`, `ANDROID_HOME=/workspace/.android-build/sdk`,
+  `GRADLE_USER_HOME=/workspace/.android-build/gradle-home`,
+  `/workspace/.android-build/gradle-8.10.2/bin/gradle --no-daemon --console=plain --max-workers=2 -Dorg.gradle.jvmargs="-Xmx1536m -Dfile.encoding=UTF-8" -x lintVitalRelease clean assembleDebug`
+  → **BUILD SUCCESSFUL in 38s** (clean 빌드)
+- 검증: `aapt dump badging` → `versionCode='29' versionName='2.20'` · `zipalign -c -p 4` OK · `apksigner verify` → Verifies(v2 true),
+  인증서 SHA-256 `2d32567331866b6d72208178f015add12e05ac7d6a9797517e59cf55ebf13fa2`(v2.16~v2.19 와 동일)
+- 비밀값 스캔 0건: dex·resources 안 `script.google.com`·`AKfycb`·`BRIDGE_TOKEN`·계정·실명 0건
+  (`회원번호` 3건은 라벨 매칭용 정규식 문자열뿐)
+- 결과물: `/workspace/downloads/coupang-bridge-v2.20.apk` (= `-debug.apk`, 2,992,369B, md5 `8477ceb9601968592c57542132852671`,
+  sha256 `fb56607c899c16d818a3cfcfd4f5462ce59a9dfa7dd442d9d101ac03261ea826`)
+- 회귀: 대한항공 **345 / 0** ([K19] 추가) · 쿠팡 **555 / 0** · 네이버 **206 / 0** · Apps Script **39/39**
+
+---
+
 # 빌드 메모 (v2.19 대한항공 모바일 레이아웃 보정 — 공개 배포 APK 로컬 빌드)
 
 모바일(휴대폰) 레이아웃 실기기 스냅샷 기준으로 `kal-status` 로그인 확인과 `kal-search` 예매 폼을 보정했습니다.
