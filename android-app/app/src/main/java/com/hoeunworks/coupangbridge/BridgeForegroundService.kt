@@ -7,6 +7,8 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
@@ -40,6 +42,31 @@ class BridgeForegroundService : Service() {
 
     private var server: LocalHttpServer? = null
 
+    // v2.17 보완: 대한항공 세션 Keep-Alive 핑 예약(메인 핸들러 + 백그라운드 실행)
+    private val keepAliveHandler = Handler(Looper.getMainLooper())
+    private val keepAliveTask = object : Runnable {
+        override fun run() {
+            scheduleKalKeepAlive()
+            val engine = CoupangWebEngine.current ?: return
+            if (BridgeState.kalLogin != true || engine.isWorking || BridgeState.kalPendingAuth != null) return
+            Thread {
+                try {
+                    val out = KoreanAirWebEngine(engine).keepAlivePing()
+                    if (!out.optBoolean("skipped")) {
+                        BridgeState.kalKeepAliveAt = System.currentTimeMillis()
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "대한항공 Keep-Alive 핑 실패: " + e.message)
+                }
+            }.start()
+        }
+    }
+
+    private fun scheduleKalKeepAlive() {
+        keepAliveHandler.removeCallbacks(keepAliveTask)
+        keepAliveHandler.postDelayed(keepAliveTask, KoreanAirWebEngine.KEEP_ALIVE_INTERVAL_MS)
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -60,12 +87,14 @@ class BridgeForegroundService : Service() {
         }
 
         isRunning = true
+        scheduleKalKeepAlive()
         BridgeState.serverRunning = true
         BridgeState.notifier = { text -> updateNotification(text) }
         return START_STICKY
     }
 
     override fun onDestroy() {
+        keepAliveHandler.removeCallbacks(keepAliveTask)
         BridgeState.notifier = null
         isRunning = false
         BridgeState.serverRunning = false

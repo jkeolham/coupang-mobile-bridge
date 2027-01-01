@@ -107,6 +107,10 @@ object BridgeState {
     @Volatile
     var kalLoginCheckedAt: Long = 0L
 
+    /** 마지막 대한항공 Keep-Alive 핑 시각 (epoch ms) */
+    @Volatile
+    var kalKeepAliveAt: Long = 0L
+
     /** 대한항공 회원명(마스킹) */
     @Volatile
     var kalMemberNameMasked: String? = null
@@ -184,6 +188,8 @@ object BridgeState {
         k.put("logged_in", kalLogin ?: JSONObject.NULL)
         k.put("cookie_count", kalCookieCount)
         k.put("checked_at", if (kalLoginCheckedAt > 0) kalLoginCheckedAt else JSONObject.NULL)
+        k.put("keep_alive_at", if (kalKeepAliveAt > 0) kalKeepAliveAt else JSONObject.NULL)
+        k.put("login_required_manual", kalLogin == false)
         k.put("member_name_masked", kalMemberNameMasked ?: JSONObject.NULL)
         k.put("skypass_no_masked", kalSkypassMasked ?: JSONObject.NULL)
         k.put("tier", kalTier ?: JSONObject.NULL)

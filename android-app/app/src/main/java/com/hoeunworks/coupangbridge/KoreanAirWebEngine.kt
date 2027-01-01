@@ -68,6 +68,11 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
 
         const val NAV_CLEAR_TIMEOUT_MS = 1_500L
         const val WAIT_POLL_MS = 350L
+        /** v2.17 보완: 로그인 세션 Keep-Alive 핑 간격(서비스가 예약) */
+        const val KEEP_ALIVE_INTERVAL_MS = 10 * 60 * 1000L
+        const val KEEP_ALIVE_TIMEOUT_MS = 25_000L
+        /** KAL 작업은 엔진 인스턴스가 달라도 같은 WebView 를 쓰므로 게이트를 공유합니다. */
+        val SHARED_GATE = ReentrantLock()
 
         /** 검색 폼이 그려지기를 기다리는 최대 시간 */
         const val FORM_WAIT_MS = 10_000L
@@ -130,7 +135,7 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
     }
 
     private val main = Handler(Looper.getMainLooper())
-    private val gate = ReentrantLock()
+    private val gate = SHARED_GATE
 
     @Volatile
     private var callDeadline = Long.MAX_VALUE
@@ -140,6 +145,12 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
 
     @Volatile
     private var lastTargetLabel = ""
+
+    // v2.17 보완: 자동 재로그인 결과(자격증명 값은 담지 않음)
+    @Volatile private var autoReloginAttempted = false
+    @Volatile private var autoReloginSucceeded = false
+    @Volatile private var autoReloginReason = ""
+    @Volatile private var originalRetried = false
 
     private fun webView(): WebView = host.view()
 
@@ -192,9 +203,10 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
                     logged = false
                     evidence = "login_page"
                 }
-                if (logged == null && cookies.optInt("hint_count") > 0) {
-                    logged = true
-                    evidence = "cookie_hint"
+                // v2.17 보완(kal-status 오탐): JSESSIONID 같은 일반 쿠키 이름만으로
+                // 로그인됨으로 판정하지 않습니다. 화면의 명시 근거가 없으면 null(미확인)입니다.
+                if (logged == null && cookies.optInt("hint_count") > 0 && evidence.isBlank()) {
+                    evidence = "cookie_hint_only"
                 }
 
                 val memberMasked = maskName(info.optString("member_name"))
@@ -219,6 +231,10 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
                 out.put("mode", "status")
                 out.put("logged_in", logged ?: JSONObject.NULL)
                 out.put("login_required", logged == false)
+                out.put("login_required_manual", logged == false)
+                out.put("status", if (logged == false) "login_required_manual" else if (logged == true) "logged_in" else "unknown")
+                out.put("auto_relogin_attempted", autoReloginAttempted)
+                out.put("auto_relogin_succeeded", autoReloginSucceeded)
                 out.put("member_name_masked", if (memberMasked.isBlank()) JSONObject.NULL else memberMasked)
                 out.put("skypass_no_masked", if (skypassMasked.isBlank()) JSONObject.NULL else skypassMasked)
                 out.put("tier", if (tier.isBlank()) JSONObject.NULL else tier)
@@ -247,6 +263,61 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
             } catch (t: Throwable) {
                 Log.e(TAG, "kal_status 오류", t)
                 error("kal_status", "engine_error", started, t.message ?: t.javaClass.simpleName)
+            } finally {
+                callDeadline = Long.MAX_VALUE
+                host.endWork()
+            }
+        }
+    }
+
+    /**
+     * v2.17 보완 Keep-Alive 핑: 로그인된 세션이 유휴 만료되지 않게 주기적으로 홈을 확인합니다.
+     * 작업 중·인증 핸드오프 중에는 건드리지 않고, 로그인 화면이면 자동 재로그인 후 홈을 다시 엽니다.
+     */
+    fun keepAlivePing(timeoutMs: Long = KEEP_ALIVE_TIMEOUT_MS): JSONObject {
+        val started = SystemClock.elapsedRealtime()
+        if (host.isReleased || host.isWorking || BridgeState.kalPendingAuth != null) {
+            return JSONObject().put("ok", true).put("type", "kal_keep_alive")
+                .put("skipped", true).put("reason", "busy_or_handoff")
+        }
+        if (BridgeState.kalLogin != true) {
+            return JSONObject().put("ok", true).put("type", "kal_keep_alive")
+                .put("skipped", true).put("reason", "not_logged_in")
+        }
+        return gate.withLock {
+            if (host.isWorking) return@withLock JSONObject().put("ok", true)
+                .put("type", "kal_keep_alive").put("skipped", true).put("reason", "busy")
+            host.beginWork("대한항공 세션 Keep-Alive")
+            val deadline = SystemClock.elapsedRealtime() + timeoutMs
+            callDeadline = deadline
+            try {
+                autoReloginAttempted = false; autoReloginSucceeded = false; autoReloginReason = ""
+                loadAndWait(HOME_URL, kalGateJs("any"), kalGateJs("any"), minOf(12_000L, remaining(deadline)))
+                val info = evalJson(KAL_STATUS_JS) ?: JSONObject()
+                val logged = when {
+                    isLoginUrl(currentUrl()) -> false
+                    info.has("logged_in") && !info.isNull("logged_in") -> info.optBoolean("logged_in")
+                    else -> null
+                }
+                if (logged != null) {
+                    BridgeState.kalLogin = logged
+                    BridgeState.kalLoginCheckedAt = System.currentTimeMillis()
+                }
+                flushCookies()
+                BridgeState.log("대한항공 Keep-Alive 핑: " + when (logged) {
+                    true -> "로그인 유지"; false -> "로그인 필요(수동)"; null -> "상태 미확인"
+                })
+                JSONObject().put("ok", true).put("type", "kal_keep_alive")
+                    .put("skipped", false).put("logged_in", logged ?: JSONObject.NULL)
+                    .put("login_required_manual", logged == false)
+                    .put("auto_relogin_attempted", autoReloginAttempted)
+                    .put("auto_relogin_succeeded", autoReloginSucceeded)
+                    .put("url", currentUrl()).put("elapsed_ms", elapsed(started))
+            } catch (t: Throwable) {
+                Log.w(TAG, "Keep-Alive 핑 실패: " + t.message)
+                JSONObject().put("ok", false).put("type", "kal_keep_alive")
+                    .put("error", t.message ?: t.javaClass.simpleName)
+                    .put("elapsed_ms", elapsed(started))
             } finally {
                 callDeadline = Long.MAX_VALUE
                 host.endWork()
@@ -1432,11 +1503,21 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
     }
 
     private fun loginRequired(type: String, started: Long, message: String): JSONObject {
-        val o = error(type, "login_required", started, message)
+        // v2.17 보완: 자동 재로그인으로 풀리지 않아 사람이 직접 로그인해야 함을 명시합니다.
+        val o = error(type, "login_required_manual", started, message)
+        o.put("status", "login_required_manual")
         o.put("login_required", true)
+        o.put("login_required_manual", true)
+        o.put("manual_login_required", true)
+        o.put("auto_relogin_attempted", autoReloginAttempted)
+        o.put("auto_relogin_succeeded", autoReloginSucceeded)
+        o.put("auto_relogin_reason", autoReloginReason)
+        o.put("original_retried", originalRetried)
         o.put("login_url", LOGIN_URL)
         BridgeState.kalLogin = false
-        BridgeState.log("대한항공 로그인 필요 (앱 화면에서 로그인)")
+        BridgeState.kalLoginCheckedAt = System.currentTimeMillis()
+        BridgeState.log("대한항공 수동 로그인 필요 (자동 재로그인 " +
+            if (autoReloginAttempted) "시도 후 실패" else "미시도" + ")")
         return o
     }
 
@@ -1666,10 +1747,23 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
         // v2.17 세션 유지: 로드 직후 쿠키를 디스크로 내려 앱 재시작 뒤에도 세션이 남게 합니다.
         flushCookies()
         // v2.17 자동 재로그인: 로그인 화면으로 떨어졌고 저장된 자격증명이 있으면 1회만 시도합니다.
-        if (isLoginUrl(currentUrl()) && tryAutoRelogin(deadline)) {
-            settled = waitForReady(readyJs, deadline)
-            gateOk = if (settled) true else waitForGate(gateJs, deadline)
-            flushCookies()
+        if (isLoginUrl(currentUrl())) {
+            autoReloginAttempted = false; autoReloginSucceeded = false; autoReloginReason = ""
+            originalRetried = false
+            if (tryAutoRelogin(deadline)) {
+                // v2.17 보완(원래 작업 재시도): 로그인 리다이렉트로 잃은 원래 목표 URL 을 다시 엽니다.
+                if (!isLoginUrl(url)) {
+                    originalRetried = true
+                    clearBeforeLoad()
+                    main.post {
+                        try { webView().loadUrl(url, mapOf("Referer" to REFERER_URL)) }
+                        catch (e: Exception) { Log.w(TAG, "대한항공 원래 작업 재시도 실패: " + e.message) }
+                    }
+                }
+                settled = waitForReady(readyJs, deadline)
+                gateOk = if (settled) true else waitForGate(gateJs, deadline)
+                flushCookies()
+            }
         }
         lastReadyWaitMs = SystemClock.elapsedRealtime() - started
         if (!settled) BridgeState.log("대한항공 화면 준비 대기 " + lastReadyWaitMs + "ms · " + (if (gateOk) "최소 조건으로 진행" else "준비되지 않음"))
@@ -1693,26 +1787,40 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
      * 자격증명 값은 로그·응답에 싣지 않습니다.
      */
     private fun tryAutoRelogin(deadline: Long): Boolean {
-        val ctx = try { webView().context } catch (t: Throwable) { return false }
-        if (!KalCredentialStore.autoReloginEnabled(ctx)) return false
-        val cred = KalCredentialStore.load(ctx) ?: return false
+        autoReloginAttempted = true
+        val ctx = try { webView().context } catch (t: Throwable) {
+            autoReloginReason = "no_context"; return false
+        }
+        if (!KalCredentialStore.autoReloginEnabled(ctx)) {
+            autoReloginReason = "auto_relogin_disabled"; return false
+        }
+        val cred = KalCredentialStore.load(ctx) ?: run {
+            autoReloginReason = "no_saved_credentials"; return false
+        }
         val js = KAL_AUTO_LOGIN_JS
             .replace("__ID__", jsLiteral(cred.first))
             .replace("__PW__", jsLiteral(cred.second))
         val r = evalJson(js)
         val submitted = r?.optBoolean("submitted") == true
         BridgeState.log("대한항공 자동 재로그인 " + if (submitted) "제출" else "중단(" + (r?.optString("reason") ?: "no_form") + ")")
-        if (!submitted) return false
+        if (!submitted) {
+            autoReloginReason = r?.optString("reason")?.ifBlank { "no_form" } ?: "no_form"
+            return false
+        }
         val until = minOf(deadline, SystemClock.elapsedRealtime() + 12_000L)
         while (SystemClock.elapsedRealtime() < until) {
             if (!isLoginUrl(currentUrl())) {
+                autoReloginSucceeded = true; autoReloginReason = ""
                 BridgeState.kalLogin = true
                 BridgeState.kalLoginCheckedAt = System.currentTimeMillis()
                 return true
             }
             sleepQuietly(WAIT_POLL_MS)
         }
-        return !isLoginUrl(currentUrl())
+        val ok = !isLoginUrl(currentUrl())
+        autoReloginSucceeded = ok
+        if (!ok) autoReloginReason = "still_on_login_page"
+        return ok
     }
 
     private fun clearBeforeLoad() {
@@ -1979,15 +2087,31 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
               body_len: body.length, logged_in: null, login_evidence: '',
               logout_text: false, login_text: false, header_login_button: false, logout_button: false,
               member_name: '', member_name_source: '', skypass_no: '', skypass_source: '', tier: '' };
+            function visible(el) {
+              try {
+                if (!el || el.hidden) return false;
+                if (el.getAttribute && el.getAttribute('aria-hidden') === 'true') return false;
+                var st = el.style || {};
+                if (st.display === 'none' || st.visibility === 'hidden') return false;
+                var sattr = (el.getAttribute && el.getAttribute('style')) || '';
+                if (/display\s*:\s*none|visibility\s*:\s*hidden/i.test(sattr)) return false;
+                if (typeof getComputedStyle === 'function') {
+                  var cs = getComputedStyle(el);
+                  if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false;
+                }
+                return true;
+              } catch (e) { return true; }
+            }
             var btns = [];
             try { btns = document.querySelectorAll('a, button, [role="button"]'); } catch (e) {}
             for (var i = 0; i < btns.length; i++) {
+              if (!visible(btns[i])) continue;
               var t = norm(btns[i].innerText || btns[i].textContent || '');
-              if (/^(로그아웃|Log\s*out|Sign\s*out)/i.test(t) && t.length <= 12) { out.logout_text = true; out.logout_button = true; }
-              if (/^(로그인|Sign\s*in|Log\s*in)/i.test(t) && t.length <= 14) out.login_text = true;
+              if (/^(로그아웃|Log\s*out|Sign\s*out)$/i.test(t)) { out.logout_text = true; out.logout_button = true; }
+              if (/^(로그인|Sign\s*in|Log\s*in)$/i.test(t)) out.login_text = true;
             }
-            if (/로그아웃|Log\s*out|Sign\s*out/i.test(body)) out.logout_text = true;
-            if (/로그인|Sign\s*in|Log\s*in/i.test(body)) out.login_text = true;
+            // v2.17 보완(kal-status 오탐): 본문 어딘가의 '로그인/로그아웃' 글자만으로 판정하지 않습니다.
+            // 실제 보이는 버튼·헤더 버튼·세션 만료 문구 같은 명시 근거만 씁니다.
             // v2.16: 홈에서 로그인 풀림을 놓치는 케이스 보강.
             // 헤더/GNB 영역에 '로그인' 버튼이 또렷이 있으면 본문 어딘가의 '로그아웃' 글자보다 우선합니다.
             var headerLoginBtn = false;
@@ -1996,6 +2120,7 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
               for (var hi = 0; hi < scopes.length && !headerLoginBtn; hi++) {
                 var hbtns = scopes[hi].querySelectorAll ? scopes[hi].querySelectorAll('a, button, [role="button"]') : [];
                 for (var hb = 0; hb < hbtns.length; hb++) {
+                  if (!visible(hbtns[hb])) continue;
                   var ht = norm(hbtns[hb].innerText || hbtns[hb].textContent || '');
                   if (/^(로그인|Sign\s*in|Log\s*in)$/i.test(ht)) { headerLoginBtn = true; break; }
                 }
@@ -2004,9 +2129,11 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
             out.header_login_button = headerLoginBtn;
             if (/세션이\s*만료|로그인이\s*필요합니다|다시\s*로그인/.test(body)) {
               out.logged_in = false; out.login_evidence = 'session_expired_text';
-            } else if (headerLoginBtn && !out.logout_button) {
+            } else if (headerLoginBtn && out.logout_button) {
+              out.logged_in = null; out.login_evidence = 'conflicting_login_logout_buttons';
+            } else if (headerLoginBtn) {
               out.logged_in = false; out.login_evidence = 'header_login_button';
-            } else if (out.logout_text) { out.logged_in = true; out.login_evidence = 'logout_text'; }
+            } else if (out.logout_button) { out.logged_in = true; out.login_evidence = 'logout_button'; }
             else if (String(location.href || '').toLowerCase().indexOf('/login') >= 0) { out.logged_in = false; out.login_evidence = 'login_page'; }
             else if (out.login_text) { out.logged_in = false; out.login_evidence = 'login_text'; }
 
@@ -3515,6 +3642,9 @@ object KalAuth {
         out.put("mode", "status")
         out.put("logged_in", logged ?: JSONObject.NULL)
         out.put("login_required", logged == false)
+        out.put("login_required_manual", logged == false)
+        out.put("status", if (logged == false) "login_required_manual" else if (logged == true) "logged_in" else "unknown")
+        out.put("keep_alive_at", if (BridgeState.kalKeepAliveAt > 0) BridgeState.kalKeepAliveAt else JSONObject.NULL)
         out.put("member_name_masked", BridgeState.kalMemberNameMasked ?: JSONObject.NULL)
         out.put("skypass_no_masked", BridgeState.kalSkypassMasked ?: JSONObject.NULL)
         out.put("tier", BridgeState.kalTier ?: JSONObject.NULL)

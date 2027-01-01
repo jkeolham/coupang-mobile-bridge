@@ -24,6 +24,7 @@ JOBRUNNER = os.path.join(SRC, 'JobRunner.kt')
 MAINACT = os.path.join(SRC, 'MainActivity.kt')
 BRIDGESTATE = os.path.join(SRC, 'BridgeState.kt')
 HANDOFF = os.path.join(SRC, 'KalAuthHandoff.kt')
+SERVICE = os.path.join(SRC, 'BridgeForegroundService.kt')
 GRADLE = os.path.join(ROOT, 'android-app/app/build.gradle.kts')
 LAYOUT = os.path.join(ROOT, 'android-app/app/src/main/res/layout/activity_main.xml')
 STRINGS = os.path.join(ROOT, 'android-app/app/src/main/res/values/strings.xml')
@@ -846,6 +847,34 @@ def test_v217_session_relogin_dom():
     check('버전 2.17/26', 'versionCode = 26' in gradle and 'versionName = "2.17"' in gradle, None)
 
 
+def test_v217_fail_followup():
+    print('[K15] v2.17 보완: Keep-Alive·kal-status 오탐·원래 작업 재시도·login_required_manual')
+    # 본문 글자만으로는 로그인/로그아웃 판정하지 않음(오탐 방지)
+    ctx = make_ctx('<html><body><div>로그인 안내와 로그아웃 안내</div></body></html>',
+                   'https://www.koreanair.com/')
+    out = run(ctx, js_from_kal('KAL_STATUS_JS'))
+    check('본문 글자만이면 logged_in null', out.get('logged_in') is None, out)
+    # 숨은 로그아웃 버튼은 근거로 쓰지 않음
+    ctx2 = make_ctx('<html><body><header class="gnb"><a>로그인</a></header>'
+                    '<a style="display:none">로그아웃</a></body></html>',
+                    'https://www.koreanair.com/')
+    out2 = run(ctx2, js_from_kal('KAL_STATUS_JS'))
+    check('숨은 로그아웃 무시, 헤더 로그인 false', out2.get('logged_in') is False, out2)
+    # 보이는 로그인·로그아웃 버튼이 함께면 미확인
+    ctx3 = make_ctx('<html><body><header class="gnb"><a>로그인</a><a>로그아웃</a></header></body></html>',
+                    'https://www.koreanair.com/')
+    out3 = run(ctx3, js_from_kal('KAL_STATUS_JS'))
+    check('로그인·로그아웃 동시 표시면 null', out3.get('logged_in') is None, out3)
+    kt = read(KAL_KT)
+    check('쿠키 힌트만으로 로그인 판정 안 함', 'cookie_hint_only' in kt and 'evidence = "cookie_hint"' not in kt, None)
+    check('Keep-Alive 핑 구현', 'fun keepAlivePing(' in kt and 'KEEP_ALIVE_INTERVAL_MS' in kt, None)
+    check('원래 작업 재시도', 'originalRetried = true' in kt and '원래 작업 재시도' in kt, None)
+    check('login_required_manual 반환', '"login_required_manual"' in kt and 'manual_login_required' in kt, None)
+    svc = read(SERVICE)
+    check('서비스 Keep-Alive 예약', 'scheduleKalKeepAlive()' in svc and 'keepAlivePing()' in svc, None)
+    check('KAL 게이트 공유', 'SHARED_GATE' in kt, None)
+
+
 def main():
     for fn in [
         test_status_logged_in,
@@ -862,6 +891,7 @@ def main():
         test_v215_blank_blocked_guards,
         test_v216_search_modal,
         test_v217_session_relogin_dom,
+        test_v217_fail_followup,
     ]:
         try:
             fn()

@@ -213,6 +213,8 @@ def brief(resp):
         lines = [s.get("message") or ("대한항공 로그인됨" if s.get("logged_in") else "대한항공 로그인 안 됨")]
         lines.append(" · logged_in=%s · member=%s · skypass=%s · tier=%s" % (
             s.get("logged_in"), s.get("member_name_masked"), s.get("skypass_no_masked"), s.get("tier")))
+        if s.get("login_required_manual"):
+            lines.append(" · login_required_manual: 폰 앱에서 직접 로그인 필요")
         if s.get("current_url"):
             lines.append(" · url=%s" % s.get("current_url"))
         return "\n".join(lines)
