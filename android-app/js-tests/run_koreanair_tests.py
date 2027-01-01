@@ -24,6 +24,7 @@ JOBRUNNER = os.path.join(SRC, 'JobRunner.kt')
 MAINACT = os.path.join(SRC, 'MainActivity.kt')
 BRIDGESTATE = os.path.join(SRC, 'BridgeState.kt')
 HANDOFF = os.path.join(SRC, 'KalAuthHandoff.kt')
+SERVICE = os.path.join(SRC, 'BridgeForegroundService.kt')
 GRADLE = os.path.join(ROOT, 'android-app/app/build.gradle.kts')
 LAYOUT = os.path.join(ROOT, 'android-app/app/src/main/res/layout/activity_main.xml')
 STRINGS = os.path.join(ROOT, 'android-app/app/src/main/res/values/strings.xml')
@@ -668,8 +669,8 @@ def test_sources():
     check('Code.gs: kal 요약(needs_confirm·ticketed)', "kind === 'kal_issue'" in gs and 'ticketed: !!r.ticketed' in gs)
 
     gradle = read(GRADLE)
-    check('versionName 2.16', 'versionName = "2.16"' in gradle, None)
-    check('versionCode 25', 'versionCode = 25' in gradle, None)
+    check('versionName 2.18', 'versionName = "2.18"' in gradle, None)
+    check('versionCode 27', 'versionCode = 27' in gradle, None)
 
     client = read(CLIENT)
     for cmd in ('kal-status', 'kal-search', 'kal-mileage', 'kal-reservations',
@@ -811,6 +812,376 @@ def test_v216_search_modal():
     check('Kotlin: 조회 버튼 패턴', '항공편' in kt and '조회' in kt, None)
 
 
+def test_v217_session_relogin_dom():
+    print('[K14] v2.17: 세션 유지·Keystore 자동 재로그인·검색 폼 DOM 튜닝')
+    html = """<html><body><form>
+    <input id="memberId" placeholder="아이디">
+    <input type="password" id="password" placeholder="비밀번호">
+    <button>로그인</button></form></body></html>"""
+    ctx = make_ctx(html, 'https://www.koreanair.com/login')
+    js = (js_from_kal('KAL_AUTO_LOGIN_JS')
+          .replace('__ID__', json.dumps('test-id'))
+          .replace('__PW__', json.dumps('test-pw')))
+    r = run(ctx, js)
+    check('자동 재로그인 폼 제출', r.get('submitted') is True, r)
+    ctx2 = make_ctx('<html><body><div>보안문자를 입력해 주세요</div>'
+                    '<input id="memberId"><input type="password"><button>로그인</button></body></html>',
+                    'https://www.koreanair.com/login')
+    r2 = run(ctx2, js)
+    check('보안문자 시 자동 재로그인 중단', r2.get('submitted') is False and r2.get('reason') == 'extra_auth', r2)
+    # DOM 튜닝: aria-disabled 출발지 버튼은 건너뛰고 title 버튼을 누름
+    ctx3 = make_ctx('<html><body><button aria-disabled="true">출발지</button>'
+                    '<button title="출발 도시 선택">선택</button></body></html>',
+                    'https://www.koreanair.com/booking/search')
+    opened = run(ctx3, js_from_kal('KAL_OPEN_FIELD_JS').replace('__FIELD__', json.dumps('origin')))
+    check('aria-disabled 건너뛰고 title 버튼 열기', opened.get('clicked') is True and '출발' in (opened.get('label') or ''), opened)
+    kt = read(KAL_KT)
+    check('Kotlin: 쿠키 flush 세션 유지', 'flushCookies()' in kt and 'CookieManager.getInstance().flush()' in kt, None)
+    check('Kotlin: 자동 재로그인 1회 시도', 'tryAutoRelogin' in kt and 'autoReloginEnabled' in kt, None)
+    store = read(os.path.join(SRC, 'KalCredentialStore.kt'))
+    check('Keystore AES-GCM 저장', 'AndroidKeyStore' in store and 'AES/GCM/NoPadding' in store, None)
+    check('자격증명 평문 저장 없음', 'putString(KEY_PW_CT' in store and 'password)' not in store.split('fun save')[1].split('fun clear')[0].replace('encrypt(password)',''), None)
+    main_act = read(MAINACT)
+    check('앱 화면 자격증명 입력·삭제', 'KalCredentialStore.save' in main_act and 'KalCredentialStore.clear' in main_act, None)
+    gradle = read(GRADLE)
+    check('버전 2.18/27', 'versionCode = 27' in gradle and 'versionName = "2.18"' in gradle, None)
+
+
+def test_v217_fail_followup():
+    print('[K15] v2.17 보완: Keep-Alive·kal-status 오탐·원래 작업 재시도·login_required_manual')
+    # 본문 글자만으로는 로그인/로그아웃 판정하지 않음(오탐 방지)
+    ctx = make_ctx('<html><body><div>로그인 안내와 로그아웃 안내</div></body></html>',
+                   'https://www.koreanair.com/')
+    out = run(ctx, js_from_kal('KAL_STATUS_JS'))
+    check('본문 글자만이면 logged_in null', out.get('logged_in') is None, out)
+    # 숨은 로그아웃 버튼은 근거로 쓰지 않음
+    ctx2 = make_ctx('<html><body><header class="gnb"><a>로그인</a></header>'
+                    '<a style="display:none">로그아웃</a></body></html>',
+                    'https://www.koreanair.com/')
+    out2 = run(ctx2, js_from_kal('KAL_STATUS_JS'))
+    check('숨은 로그아웃 무시, 헤더 로그인 false', out2.get('logged_in') is False, out2)
+    # 보이는 로그인·로그아웃 버튼이 함께면 미확인
+    ctx3 = make_ctx('<html><body><header class="gnb"><a>로그인</a><a>로그아웃</a></header></body></html>',
+                    'https://www.koreanair.com/')
+    out3 = run(ctx3, js_from_kal('KAL_STATUS_JS'))
+    check('로그인·로그아웃 동시 표시면 null', out3.get('logged_in') is None, out3)
+    kt = read(KAL_KT)
+    check('쿠키 힌트만으로 로그인 판정 안 함', 'cookie_hint_only' in kt and 'evidence = "cookie_hint"' not in kt, None)
+    check('Keep-Alive 핑 구현', 'fun keepAlivePing(' in kt and 'KEEP_ALIVE_INTERVAL_MS' in kt, None)
+    check('원래 작업 재시도', 'originalRetried = true' in kt and '원래 작업 재시도' in kt, None)
+    check('login_required_manual 반환', '"login_required_manual"' in kt and 'manual_login_required' in kt, None)
+    svc = read(SERVICE)
+    check('서비스 Keep-Alive 예약', 'scheduleKalKeepAlive()' in svc and 'keepAlivePing()' in svc, None)
+    check('KAL 게이트 공유', 'SHARED_GATE' in kt, None)
+
+
+def test_v217_kal_status_fallback_coupling():
+    print('[K16] v2.17 보완 2: kal-status 폴백 경로 오탐 결합 테스트')
+    # Kotlin status() 의 병합 규칙을 그대로 재현: KAL_STATUS_JS 판정 우선,
+    # 근거(evidence)가 비어 있을 때만 KAL_PAGE_STATE_JS 폴백, logout_text 힌트 제외.
+    def merged(html, url='https://www.koreanair.com/'):
+        ctx = make_ctx(html, url)
+        info = run(ctx, js_from_kal('KAL_STATUS_JS'))
+        state = run(ctx, js_from_kal('KAL_PAGE_STATE_JS'))
+        logged = info.get('logged_in')
+        evidence = info.get('login_evidence') or ''
+        if logged is None and not evidence and state.get('logged_in') is not None \
+                and state.get('login_hint') != 'logout_text':
+            logged = state.get('logged_in')
+        if '/login' in url:
+            logged = False
+        return info, state, logged
+
+    # 1) 본문 '로그아웃' 글자만: 폴백이 true 로 뒤집으면 안 됨
+    info, state, logged = merged('<html><body><div>로그아웃 안내</div></body></html>')
+    check('결합: 본문 로그아웃 글자만이면 page_state logged_in null',
+          state.get('logged_in') is None, state)
+    check('결합: 본문 로그아웃 글자만이면 병합 결과 null', logged is None, (info, state))
+    # 2) 로그인·로그아웃 버튼 동시 표시: status null(conflicting)을 폴백이 뒤집으면 안 됨
+    info, state, logged = merged(
+        '<html><body><header class="gnb"><a>로그인</a><a>로그아웃</a></header></body></html>')
+    check('결합: 동시 표시면 status null·conflicting 근거',
+          info.get('logged_in') is None
+          and info.get('login_evidence') == 'conflicting_login_logout_buttons', info)
+    check('결합: 동시 표시면 병합 결과 null (폴백 오탐 없음)', logged is None, (info, state))
+    # 3) 헤더 로그인 버튼 + 본문 로그아웃 안내: false 유지
+    info, state, logged = merged(
+        '<html><body><header class="gnb"><a>로그인</a></header>'
+        '<div>대한항공 로그아웃 안내</div></body></html>')
+    check('결합: 헤더 로그인+본문 로그아웃이면 병합 false', logged is False, (info, state))
+    # 4) 숨은 로그아웃 버튼 + 헤더 로그인: false 유지
+    info, state, logged = merged(
+        '<html><body><header class="gnb"><a>로그인</a></header>'
+        '<a style="display:none">로그아웃</a></body></html>')
+    check('결합: 숨은 로그아웃+헤더 로그인이면 병합 false', logged is False, (info, state))
+    # 5) 보이는 로그아웃 버튼만: true 유지 (정상 로그인 판정 회귀 없음)
+    info, state, logged = merged(
+        '<html><body><header><a href="/logout">로그아웃</a></header></body></html>')
+    check('결합: 보이는 로그아웃 버튼이면 병합 true', logged is True, (info, state))
+    # 6) 세션 만료 문구: 양쪽 모두 false
+    info, state, logged = merged(
+        '<html><body><div>세션이 만료되었습니다. 다시 로그인해 주세요.</div></body></html>')
+    check('결합: 세션 만료면 병합 false', logged is False, (info, state))
+    # 7) 로그인 페이지: false
+    info, state, logged = merged(
+        '<html><body><h1>로그인</h1><button>로그인</button></body></html>',
+        'https://www.koreanair.com/login')
+    check('결합: 로그인 페이지면 병합 false', logged is False, (info, state))
+    kt = read(KAL_KT)
+    check('Kotlin: 폴백 logout_text 힌트 제외 가드',
+          'state.optString("login_hint") != "logout_text"' in kt, None)
+    check('Kotlin: 근거 있을 때 폴백으로 뒤집지 않음',
+          'evidence.isBlank() &&' in kt, None)
+    check('JS: page_state 본문 로그아웃 true 판정 제거',
+          "login_hint = 'logout_text'" not in kt, None)
+
+
+def test_v218_real_shadow_dom():
+    print('[K17] v2.18: 실측 shadow DOM(kds-*) 기반 검색 폼·마일리지·회원정보·스냅샷')
+    # ---- (1) 예매 검색 폼: kds-fromto / kds-dateinput / kds-class / kds-passenger 그림자 버튼 ----
+    form_html = """<html><head><title>항공권 예매 | 대한항공</title></head><body>
+    <ke-search-ow-rt>
+    <input type="radio" id="rdo-bookingType-rt" name="bookingType" value="RT">
+    <input type="radio" id="rdo-bookingType-ow" name="bookingType" value="OW">
+    <ke-kds-airport-selector class="booking-gate__tool-basic -fromto">
+      <kds-fromto class="ang-fromto">
+        <kds-fromto_1 class="ui-fromto__host">
+          <template shadowrootmode="open">
+            <button class="ui-fromto__button -order1 -selected">출발지 SEL 서울/모든 공항</button>
+            <button class="ui-fromto__button -order3">To 도착지</button>
+          </template>
+        </kds-fromto_1>
+      </kds-fromto>
+    </ke-kds-airport-selector>
+    <kds-dateinput class="ang-dateinput">
+      <kds-dateinput_1 class="ui-dateinput__host">
+        <template shadowrootmode="open">
+          <button class="ui-booking-tool__button -large">출발일 가는 날</button>
+          <button class="ui-booking-tool__button -large">오는 날</button>
+        </template>
+      </kds-dateinput_1>
+    </kds-dateinput>
+    <kds-passenger class="ang-passenger">
+      <kds-passenger_1 class="ui-passenger__host">
+        <template shadowrootmode="open"><button class="ui-booking-tool__button -large">성인 1 명 소아 0 명 유아 0 명</button></template>
+      </kds-passenger_1>
+    </kds-passenger>
+    <kds-class class="ang-class">
+      <kds-class_1 class="ui-class__host">
+        <template shadowrootmode="open"><button class="ui-booking-tool__button -large -selected"></button></template>
+        <span>좌석 등급</span><span>모든 클래스</span>
+      </kds-class_1>
+    </kds-class>
+    <kds-button class="ang-button"><kds-button_1 class="ui-button__host">
+      <template shadowrootmode="open"><button class="ui-button -basic -cta"></button></template>항공편 검색
+    </kds-button_1></kds-button>
+    <ke-kds-common-airport-layer id="airportModal">
+      <kds-autocomplete><kds-autocomplete_1 class="ui-autocomplete__host">
+        <template shadowrootmode="open">
+          <input class="ui-form-field__item-element" role="combobox" placeholder="도시, 공항">
+          <ul class="ui-autocomplete__list"><li class="ui-autocomplete__list-item" role="option">서울/김포, 대한민국 GMP</li>
+          <li class="ui-autocomplete__list-item" role="option">제주, 대한민국 CJU</li></ul>
+        </template>
+      </kds-autocomplete_1></kds-autocomplete>
+    </ke-kds-common-airport-layer>
+    <ke-kds-calendar id="quickCalendarModal">
+      <kds-dialog class="ui-datepicker__dialog -main -is-visible">
+        <div class="ui-datepicker__calendar-controls">
+          <kds-button><kds-button_1><template shadowrootmode="open"><button class="ui-button -icon">지난 2달</button></template></kds-button_1></kds-button>
+          <kds-button><kds-button_1><template shadowrootmode="open"><button class="ui-button -icon">다음 2달</button></template></kds-button_1></kds-button>
+        </div>
+        <div class="ui-datepicker__calendar"><span class="ui-datepicker__calendar-month-text">2027년 1월</span>
+          <table><tr>
+            <td class="ui-datepicker__td -available"><span class="ui-datepicker__td-date" aria-hidden="true">14</span><span class="_hidden">14일, 목요일</span></td>
+            <td class="ui-datepicker__td -holiday -available -today"><span class="ui-datepicker__td-date" aria-hidden="true">15</span></td>
+            <td class="ui-datepicker__td -disabled"><span class="ui-datepicker__td-date" aria-hidden="true">16</span></td>
+          </tr></table>
+        </div>
+        <div class="ui-datepicker__calendar"><span class="ui-datepicker__calendar-month-text">2027년 2월</span>
+          <table><tr><td class="ui-datepicker__td -available"><span class="ui-datepicker__td-date" aria-hidden="true">14</span></td></tr></table>
+        </div>
+      </kds-dialog>
+    </ke-kds-calendar>
+    <ke-kds-booking-seat-modal id="seatModal">
+      <kds-dialog class="ui-class__dialog -main">
+        <label class="ui-radio__label">일반석</label><label class="ui-radio__label">프레스티지석</label><label class="ui-radio__label">일등석</label>
+        <button class="ui-dialog__button-close">저장 및 닫기</button>
+      </kds-dialog>
+    </ke-kds-booking-seat-modal>
+    <ke-kds-passenger-select-area id="passengerModal">
+      <kds-spin-button><kds-spin-button_1>
+        <template shadowrootmode="open"><button class="ui-spin-button__button">성인 탑승자 한 명 늘리기</button><button class="ui-spin-button__button">성인 탑승자 한 명 줄이기</button><input class="ui-spin-button__value" value="1"></template>
+      </kds-spin-button_1></kds-spin-button>
+      <kds-spin-button><kds-spin-button_1>
+        <template shadowrootmode="open"><button class="ui-spin-button__button">소아 탑승자 한 명 늘리기</button><input class="ui-spin-button__value" value="0"></template>
+      </kds-spin-button_1></kds-spin-button>
+      <button class="ui-dialog__button-close">저장 및 닫기</button>
+    </ke-kds-passenger-select-area>
+    </ke-search-ow-rt></body></html>"""
+    url = 'https://www.koreanair.com/booking/search?bookingType=A&gnb=true'
+    ctx = make_ctx(form_html, url)
+
+    o = run(ctx, js_from_kal('KAL_OPEN_FIELD_JS').replace('__FIELD__', json.dumps('origin')))
+    check('실측: 출발지 버튼(kds-fromto shadow) 열기', o.get('clicked') is True and o.get('via') == 'kds_fromto'
+          and o.get('label', '').startswith('출발지'), o)
+    d = run(ctx, js_from_kal('KAL_OPEN_FIELD_JS').replace('__FIELD__', json.dumps('destination')))
+    check('실측: 도착지 버튼(kds-fromto -order3) 열기', d.get('clicked') is True and d.get('label', '').startswith('To'), d)
+    dp = run(ctx, js_from_kal('KAL_OPEN_FIELD_JS').replace('__FIELD__', json.dumps('depart')))
+    check('실측: 가는 날 버튼(kds-dateinput shadow) 열기', dp.get('clicked') is True and '출발일' in (dp.get('label') or ''), dp)
+    ck = run(ctx, js_from_kal('KAL_OPEN_FIELD_JS').replace('__FIELD__', json.dumps('cabin')))
+    check('실측: 좌석 등급 버튼(kds-class shadow) 열기', ck.get('clicked') is True and ck.get('via') == 'kds_class', ck)
+    pg = run(ctx, js_from_kal('KAL_OPEN_FIELD_JS').replace('__FIELD__', json.dumps('passenger')))
+    check('실측: 탑승객 버튼(kds-passenger shadow) 열기', pg.get('clicked') is True and pg.get('via') == 'kds_passenger', pg)
+
+    typed = run(ctx, js_from_kal('KAL_PICK_AIRPORT_JS')
+                .replace('__CODE__', json.dumps('GMP'))
+                .replace('__CITIES__', json.dumps(['김포', '서울'], ensure_ascii=False))
+                .replace('__MODE__', json.dumps('type')))
+    check('실측: #airportModal shadow 안 combobox 에 코드 입력', typed.get('typed') is True and typed.get('via') == 'kds_autocomplete', typed)
+    picked = run(ctx, js_from_kal('KAL_PICK_AIRPORT_JS')
+                 .replace('__CODE__', json.dumps('CJU'))
+                 .replace('__CITIES__', json.dumps(['제주'], ensure_ascii=False))
+                 .replace('__MODE__', json.dumps('pick')))
+    check('실측: shadow 안 role=option 목록에서 CJU 선택', picked.get('clicked') is True and 'CJU' in (picked.get('label') or '')
+          and picked.get('via') == 'kds_autocomplete', picked)
+
+    dt = run(ctx, js_from_kal('KAL_PICK_DATE_JS').replace('__DATE__', json.dumps('2027-01-14')))
+    check('실측 달력: 2027-01-14 셀 클릭', dt.get('clicked') is True and dt.get('via') == 'kds_calendar', dt)
+    dt_dis = run(ctx, js_from_kal('KAL_PICK_DATE_JS').replace('__DATE__', json.dumps('2027-01-16')))
+    check('실측 달력: -disabled 셀은 누르지 않음', dt_dis.get('clicked') is False and dt_dis.get('label') == 'unavailable', dt_dis)
+    dt_far = run(ctx, js_from_kal('KAL_PICK_DATE_JS').replace('__DATE__', json.dumps('2027-09-14')))
+    check('실측 달력: 안 보이는 달은 next 이동 신호', dt_far.get('clicked') is False and dt_far.get('need_nav') == 'next'
+          and dt_far.get('months') == ['2027-1', '2027-2'], dt_far)
+    dt_prev = run(ctx, js_from_kal('KAL_PICK_DATE_JS').replace('__DATE__', json.dumps('2026-11-14')))
+    check('실측 달력: 지난 달은 prev 이동 신호', dt_prev.get('need_nav') == 'prev', dt_prev)
+    nav = run(ctx, js_from_kal('KAL_DATE_NAV_JS').replace('__NAV__', json.dumps('next')))
+    check('실측 달력: shadow 버튼 다음 2달 클릭', nav.get('clicked') is True and nav.get('label', '').startswith('다음 2달'), nav)
+    navp = run(ctx, js_from_kal('KAL_DATE_NAV_JS').replace('__NAV__', json.dumps('prev')))
+    check('실측 달력: shadow 버튼 지난 2달 클릭', navp.get('clicked') is True and navp.get('label', '').startswith('지난 2달'), navp)
+
+    cab = run(ctx, js_from_kal('KAL_PICK_CABIN_JS').replace('__CABIN__', json.dumps('ECONOMY')))
+    check('실측 좌석등급: #seatModal 라디오 라벨 일반석 클릭 + 저장 및 닫기', cab.get('clicked') is True
+          and cab.get('label') == '일반석' and cab.get('saved') is True and cab.get('via') == 'kds_seat_modal', cab)
+    cab2 = run(ctx, js_from_kal('KAL_PICK_CABIN_JS').replace('__CABIN__', json.dumps('PRESTIGE')))
+    check('실측 좌석등급: 프레스티지석', cab2.get('clicked') is True and cab2.get('label') == '프레스티지석', cab2)
+
+    pas = run(ctx, js_from_kal('KAL_PICK_PASSENGER_JS').replace('__ADULTS__', '2').replace('__CHILDREN__', '0')
+              .replace('__INFANTS__', '0'))
+    check('실측 탑승객 모달: 성인 +1 클릭 + 저장 및 닫기', pas.get('clicked') is True and pas.get('saved') is True,
+          pas)
+
+    sub = run(ctx, click_js([r'항공편\s*검색', r'항공권\s*검색', r'^검색$'], ['취소', '로그인']))
+    check('실측: 항공편 검색(kds-button shadow 버튼, host 글자) 클릭', sub.get('clicked') is True and sub.get('tag') == 'BUTTON'
+          and sub.get('label') == '항공편 검색', sub)
+
+    # ---- (2) 실측 마일리지 화면(.mileage-my__box) ----
+    mile_html = """<html><head><title>마일리지 현황 - 나의 마일리지 | 대한항공</title></head><body>
+    <div class="mileage-my"><div class="mileage-my__boxes">
+      <div class="mileage-my__box"><div class="mileage-my__innerbox">
+        <div class="mileage-my__key"><span class="mileage-my__tit">보유 마일리지</span></div>
+        <div class="mileage-my__value"><span class="mileage-my__point">4,511</span><span>마일</span></div>
+      </div></div>
+      <div class="mileage-my__box"><div class="mileage-my__innerbox">
+        <div class="mileage-my__key"><span class="mileage-my__tit">올해 만료 예정 마일리지</span></div>
+        <div class="mileage-my__value"><span class="mileage-my__point">0</span><span>마일</span></div>
+      </div></div>
+      <div class="mileage-my__box"><div class="mileage-my__innerbox">
+        <div class="mileage-my__key"><span class="mileage-my__tit">대한항공 탑승 횟수</span></div>
+        <div class="mileage-my__value"><span class="mileage-my__point">89</span><span>회</span></div>
+      </div></div>
+    </div></div></body></html>"""
+    mctx = make_ctx(mile_html, 'https://www.koreanair.com/my-mileage/overview')
+    check('실측 마일리지: 준비 신호 1(.mileage-my__point 숫자)', mctx.eval(js_from_kal('KAL_MILEAGE_PROBE_JS')) == 1, None)
+    mo = run(mctx, js_from_kal('KAL_MILEAGE_JS'))
+    check('실측 마일리지: 보유 4511', mo.get('total_mileage') == 4511, mo)
+    check('실측 마일리지: 사용가능 없으면 보유로 안내(추론 표시)', mo.get('available_mileage') == 4511
+          and mo.get('available_source') == 'inferred_from_total', mo)
+    check('실측 마일리지: 0 마일 만료는 소멸 목록에 넣지 않음', (mo.get('expiring') or []) == [], mo.get('expiring'))
+    check('실측 마일리지: boxes 라벨 기록', any(b.get('label') == '보유 마일리지' and b.get('value') == 4511
+          for b in (mo.get('boxes') or [])), mo.get('boxes'))
+
+    # ---- (3) 실측 로그인 헤더·마이페이지 패널(shadow DOM) ----
+    home_html = """<html><head><title>항공권 예약 및 여행 정보 | 대한항공</title></head><body>
+    <kc-global-header class="hydrated">
+      <template shadowrootmode="open">
+        <kc-page-guard class="hydrated">
+          <div class="head-wrap"><header class="head -active"><div class="headers"><div class="headers__utils">
+            <nav class="headers__utils--nav">
+              <div class="headers__utils--item -my">
+                <kc-my-panel class="hydrated">
+                  <template shadowrootmode="open">
+                    <kc-button class="my-btn hydrated">
+                      <template shadowrootmode="open"><button id="my-panel-btn" class="ux-button" aria-label="마이페이지, " aria-expanded="false" aria-controls="my-panel"></button></template>
+                    </kc-button>
+                  </template>
+                  <div class="ringbox -ringbox-my"><div class="mygroup">
+                    <div class="mygroup__name"><a class="mygroup__name-link">홍길동</a></div>
+                    <div class="mygroup__group-info -member">
+                      <div class="mygroup__seperate"><a class="mygroup__full-link -large"><span class="mygroup__label">회원 등급</span>
+                        <div class="mygroup__value"><strong class="mygroup__bold -large">스카이패스 클럽<span class="_hidden">SKYTEAM</span></strong></div></a></div>
+                      <div class="mygroup__seperate"><button class="mygroup__full-link -copy"><span class="mygroup__label">회원 번호</span>
+                        <span class="mygroup__value">1234 5678 9012<span class="_hidden">복사하기</span></span></button></div>
+                    </div>
+                    <div class="mygroup__group-info -member -loading"><div class="mygroup__seperate"><span class="mygroup__label">회원 등급</span><strong class="mygroup__bold"></strong></div></div>
+                  </div></div>
+                </kc-my-panel>
+              </div>
+              <div class="ux-lang__util"><button class="ux-lang__util-link -logout">로그아웃</button></div>
+            </nav>
+          </div></div></header></div>
+        </kc-page-guard>
+      </template>
+    </kc-global-header>
+    <main><h1>홈</h1></main></body></html>"""
+    hctx = make_ctx(home_html, 'https://www.koreanair.com/')
+    st = run(hctx, js_from_kal('KAL_STATUS_JS'))
+    check('실측 홈: shadow 안 로그아웃 버튼 → logged_in true', st.get('logged_in') is True
+          and st.get('login_evidence') == 'logout_button', st)
+    check('실측 홈: 회원명 홍길동(mygroup)', st.get('member_name') == '홍길동'
+          and st.get('member_name_source') == 'mygroup_name', st)
+    check('실측 홈: 회원 번호(보조문구 복사하기 제외)', st.get('skypass_no') == '1234 5678 9012', st.get('skypass_no'))
+    check('실측 홈: 등급 스카이패스 클럽(_hidden SKYTEAM 제외)', st.get('tier') == '스카이패스 클럽', st.get('tier'))
+    op = run(hctx, js_from_kal('KAL_OPEN_MY_JS').replace('__MODE__', json.dumps('open')))
+    check('실측 홈: 마이페이지 패널 버튼(shadow #my-panel-btn) 찾음·클릭', op.get('found') is True and op.get('clicked') is True, op)
+    mg = run(hctx, js_from_kal('KAL_MYGROUP_JS'))
+    check('실측 홈: KAL_MYGROUP_JS ready + 값 3종', mg.get('ready') is True and mg.get('member_name') == '홍길동'
+          and mg.get('skypass_no') == '1234 5678 9012' and mg.get('tier') == '스카이패스 클럽', mg)
+
+    out_html = """<html><body><kc-global-header><template shadowrootmode="open">
+      <kc-page-guard><div class="head-wrap"><header class="head"><div class="headers__utils">
+        <div class="headers__utils--item -login"><kc-button class="login-btn hydrated"><span>로그인</span></kc-button></div>
+      </div></header></div></kc-page-guard></template></kc-global-header></body></html>"""
+    octx = make_ctx(out_html, 'https://www.koreanair.com/')
+    so = run(octx, js_from_kal('KAL_STATUS_JS'))
+    check('실측 로그아웃 홈: shadow 헤더 로그인 버튼 → logged_in false', so.get('logged_in') is False
+          and so.get('login_evidence') == 'header_login_button', so)
+
+    # ---- (4) 깊은 DOM 스냅샷: shadow 안의 버튼·입력·글자까지 ----
+    snap_html = """<html><head><title>항공권 예매 | 대한항공</title></head><body>
+    <ke-kds-airport-selector><kds-autocomplete><kds-autocomplete_1 class="ui-autocomplete__host">
+      <template shadowrootmode="open"><input class="ui-form-field__item-element" role="combobox" placeholder="도시, 공항"></template>
+    </kds-autocomplete_1></kds-autocomplete></ke-kds-airport-selector>
+    <kds-button><kds-button_1><template shadowrootmode="open"><button class="ui-button -cta"></button></template>항공편 검색</kds-button_1></kds-button>
+    </body></html>"""
+    sctx = make_ctx(snap_html, 'https://www.koreanair.com/booking/search?bookingType=A')
+    snap = run(sctx, snapshot_js('', 400))
+    check('실측 스냅샷: shadow 글자 포함(deep)', '항공편 검색' in (snap.get('text') or ''), (snap.get('text') or '')[:80])
+    check('실측 스냅샷: shadow 안 버튼(host 글자) 포함', any(b.get('text') == '항공편 검색' and b.get('tag') == 'BUTTON'
+          for b in (snap.get('buttons') or [])), snap.get('buttons'))
+    check('실측 스냅샷: shadow 안 combobox 입력칸 포함', any(i.get('ph') == '도시, 공항' and i.get('aria') == ''
+          for i in (snap.get('inputs') or [])), snap.get('inputs'))
+
+    # ---- (5) 소스 연결 ----
+    kt = read(KAL_KT)
+    check('Kotlin: 마이페이지 패널 읽기(readMyPanel·KAL_OPEN_MY_JS·KAL_MYGROUP_JS)',
+          'private fun readMyPanel(' in kt and 'KAL_OPEN_MY_JS' in kt and 'KAL_MYGROUP_JS' in kt, None)
+    check('Kotlin: 마일리지 대기 25초 상향', 'minOf(25_000L' in kt, None)
+    check('Kotlin: 탑승객 모달 단계', 'pickPassengerModal' in kt and 'KAL_PICK_PASSENGER_JS' in kt, None)
+    check('Kotlin: 왕복 오는 날은 열린 달력에서 고름', 'pickDateModal("return", ret, deadline, steps, false, true)' in kt, None)
+    check('JS: 실측 셀렉터(kds_fromto/kds_calendar/kds_seat_modal)',
+          all(x in kt for x in ['kds_fromto', 'kds_calendar', 'kds_seat_modal', 'ui-fromto__button', 'mileage-my__box']))
+    check('JS: 좌석등급 모달 라디오 라벨은 검색폼 직접 클릭에서 제외', "ctag === 'BUTTON'" in kt, None)
+
 
 def main():
     for fn in [
@@ -827,6 +1198,10 @@ def main():
         test_sources,
         test_v215_blank_blocked_guards,
         test_v216_search_modal,
+        test_v217_session_relogin_dom,
+        test_v217_fail_followup,
+        test_v217_kal_status_fallback_coupling,
+        test_v218_real_shadow_dom,
     ]:
         try:
             fn()
