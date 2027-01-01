@@ -1,3 +1,26 @@
+# 빌드 메모 (v2.18 대한항공 실측 shadow DOM 파싱·검색 폼 — debug APK 로컬 빌드)
+
+로컬 검증·빌드까지만 했고 push·태그·Release 는 하지 않았습니다. `android-app/local-script.properties` 가
+없는(설정값 빈) 상태로 빌드했습니다 — `BuildConfig.SCRIPT_URL`/`SCRIPT_TOKEN` 빈 값.
+
+- 변경: `KoreanAirWebEngine.kt` — 대한항공 JS 전반 shadow DOM 깊은 탐색(`KAL_STATUS_JS`·`KAL_OPEN_MY_JS`·`KAL_MYGROUP_JS`·
+  `KAL_MILEAGE_PROBE_JS`·`KAL_MILEAGE_JS`·`KAL_OPEN_FIELD_JS`·`KAL_PICK_AIRPORT_JS`·`KAL_PICK_DATE_JS`·`KAL_DATE_NAV_JS`·
+  `KAL_PICK_CABIN_JS`·`KAL_CONFIRM_MODAL_JS`·`KAL_CLICK_TEXT_JS`·`KAL_DOM_SNAPSHOT_JS`·신규 `KAL_PICK_PASSENGER_JS`),
+  Kotlin `readMyPanel()`·`pickPassengerModal()`·`pickDateModal(openField, confirmAfter)`·마일리지 대기 25초.
+  `app/build.gradle.kts` `versionCode` 26 → **27**, `versionName` "2.17" → **"2.18"**
+- 빌드: `JAVA_HOME=/workspace/.android-build/jdk-17.0.21.1+2`, `ANDROID_HOME=/workspace/.android-build/sdk`,
+  `GRADLE_USER_HOME=/workspace/.android-build/gradle-home`,
+  `/workspace/.android-build/gradle-8.10.2/bin/gradle --no-daemon --console=plain --max-workers=2 -Dorg.gradle.jvmargs="-Xmx1536m -Dfile.encoding=UTF-8" -x lintVitalRelease clean assembleDebug`
+  → **BUILD SUCCESSFUL in 24s** (clean 빌드; 증분 빌드는 classes3.dex 뒤에 구멍이 생겨 APK 가 커지는 것을 확인해 clean 으로 다시 빌드)
+- 검증: `aapt dump badging` → `versionCode='27' versionName='2.18'` · `zipalign -c -p 4` OK · `apksigner verify` → Verifies(v2 true),
+  인증서 SHA-256 `2d32567331866b6d72208178f015add12e05ac7d6a9797517e59cf55ebf13fa2`(v2.16·v2.17 debug 와 동일)
+- 비밀값 스캔 0건: dex·resources 안 `script.google.com`·`AKfycb`·`BRIDGE_TOKEN`·`coupang_8`·`ttolmany`·회원번호·실명 0
+- 결과물: `/workspace/downloads/coupang-bridge-v2.18-debug.apk` (2,982,697B, md5 `313a115ab16ebe7057ef4cc4bbd82005`,
+  sha256 `6acff089d8e9eda9f787a0c31d9fe7e91dd41ed686754361e2d920f389f8af71`)
+- 회귀: 대한항공 **307 / 0** ([K17] 추가) · 쿠팡 **555 / 0** · 네이버 **206 / 0** · Apps Script **39/39**
+
+---
+
 # 빌드 메모 (2026-12-23 v2.14 슬림 상단 바·설정/로그 접기·스크롤 — 설정값 비운 공개 배포본)
 
 GitHub `v2.14` 릴리즈에 올린 **공개 배포본**. v2.13 과 같은 방식으로

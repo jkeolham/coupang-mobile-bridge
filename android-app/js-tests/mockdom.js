@@ -20,6 +20,20 @@
         this.childNodes.push(new Node(kids[i], this));
       }
     }
+    // v2.18: 선언적 shadow DOM 흉내 — <template shadowrootmode="open"> 자식을 shadowRoot 로 옮깁니다.
+    for (var s = this.childNodes.length - 1; s >= 0; s--) {
+      var tc = this.childNodes[s];
+      if (tc && tc.nodeType === 1 && tc.tagName === 'TEMPLATE' && String(tc.attrs.shadowrootmode || '').toLowerCase() === 'open') {
+        this.childNodes.splice(s, 1);
+        var sr = new Node({ t: '#shadow-root', a: {}, c: [] }, null);
+        sr.nodeType = 11;
+        sr.host = this;
+        sr.__shadowRootOf = true;
+        sr.childNodes = tc.childNodes;
+        for (var q = 0; q < sr.childNodes.length; q++) { if (sr.childNodes[q] && sr.childNodes[q].nodeType === 1) sr.childNodes[q].parentElement = sr; }
+        this.shadowRoot = sr;
+      }
+    }
   }
   Object.defineProperty(Node.prototype, 'className', { get: function () { return this.attrs['class'] || ''; } });
   Object.defineProperty(Node.prototype, 'id', { get: function () { return this.attrs['id'] || ''; } });
@@ -33,6 +47,15 @@
   Object.defineProperty(Node.prototype, 'innerText', {
     get: function () {
       var out = this._text || '';
+      // v2.18: 실제 Chrome 처럼 shadow host 의 innerText 에는 shadow 트리 글자도 포함됩니다.
+      if (this.shadowRoot) {
+        for (var s = 0; s < this.shadowRoot.childNodes.length; s++) {
+          var sc = this.shadowRoot.childNodes[s];
+          if (sc.nodeType === 3) out += sc.textContent;
+          else out += sc.innerText;
+          if (BLOCK[sc.tagName]) out += '\n';
+        }
+      }
       for (var i = 0; i < this.childNodes.length; i++) {
         var c = this.childNodes[i];
         out += c.innerText;
@@ -86,6 +109,22 @@
     clicks.push(this);
     return true;
   };
+  Node.prototype.matches = function (sel) {
+    var groups = String(sel || '').split(',');
+    for (var i = 0; i < groups.length; i++) {
+      var g = groups[i].replace(/^\s+|\s+$/g, '');
+      if (!g) continue;
+      if (/\s/.test(g)) continue; // 조상 선택자는 matches 로 지원하지 않음(테스트는 단일 복합 선택자만 사용)
+      if (matches(this, parseCompound(g))) return true;
+    }
+    return false;
+  };
+  Node.prototype.getRootNode = function () {
+    var p = this;
+    while (p && p.parentElement) p = p.parentElement;
+    if (p && p.nodeType === 11) return p;
+    return this;
+  };
   Node.prototype.closest = function (sel) {
     var p = this;
     while (p) {
@@ -100,7 +139,7 @@
 
   // ---- 선택자 엔진 ----
   function parseCompound(s) {
-    var m = s.match(/^([a-zA-Z0-9*]+)/);
+    var m = s.match(/^([a-zA-Z0-9*][a-zA-Z0-9-]*)/);
     var c = { tag: m ? m[1].toUpperCase() : '*', id: null, classes: [], attrs: [] };
     var rest = m ? s.slice(m[0].length) : s;
     var re = /([.#][\w\-]+)|(\[[^\]]+\])/g;

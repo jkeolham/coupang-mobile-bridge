@@ -473,7 +473,8 @@ def main(argv=None):
     p = sub.add_parser("kal-dom-snapshot", help="실기기 DOM 튜닝용 안전 스냅샷(민감 입력칸 마스킹)")
     p.add_argument("--selector", default="")
     p.add_argument("--limit", type=int, default=1500)
-    p.add_argument("--url", default="")
+    # v2.18: 전역 --url(브리지 배포 URL)과 dest 가 겹치면 스냅샷 대상 URL 이 브리지 URL 을 덮어씁니다.
+    p.add_argument("--url", dest="target_url", default="")
 
     raw_argv = list(argv) if argv is not None else sys.argv[1:]
     wants_raw = "--raw" in raw_argv
@@ -526,8 +527,8 @@ def main(argv=None):
             job_id = enqueue(url, token, "kal_navigate", params)
     elif args.cmd == "kal-dom-snapshot":
         params = {"selector": args.selector, "limit": args.limit}
-        if args.url.strip():
-            params["url"] = args.url.strip()
+        if args.target_url.strip():
+            params["url"] = args.target_url.strip()
         job_id = enqueue(url, token, "kal_dom_snapshot", params)
     else:
         parser.print_help()

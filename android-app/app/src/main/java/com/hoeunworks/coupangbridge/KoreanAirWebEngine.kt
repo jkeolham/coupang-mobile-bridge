@@ -187,6 +187,26 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
                 if (isBlockedPage()) return@withLock blockedError("kal_status", started)
                 val state = evalJson(KAL_PAGE_STATE_JS) ?: JSONObject()
                 val info = evalJson(KAL_STATUS_JS) ?: JSONObject()
+                // v2.18: 로그인돼 있으면 마이페이지 패널(shadow DOM)을 열어 회원명·회원 번호·회원 등급을 읽습니다.
+                //   실측: button#my-panel-btn[aria-expanded] → .mygroup__name-link / .mygroup__group-info.-member
+                if (info.optBoolean("logged_in") && !isLoginUrl(currentUrl()) &&
+                    (info.optString("member_name").isBlank() || info.optString("skypass_no").isBlank() || info.optString("tier").isBlank())) {
+                    val pinfo = readMyPanel(deadline)
+                    if (pinfo != null) {
+                        if (info.optString("member_name").isBlank() && pinfo.optString("member_name").isNotBlank()) {
+                            jsonPut(info, "member_name", pinfo.optString("member_name"))
+                            info.put("member_name_source", "mygroup_name")
+                        }
+                        if (info.optString("skypass_no").isBlank() && pinfo.optString("skypass_no").isNotBlank()) {
+                            jsonPut(info, "skypass_no", pinfo.optString("skypass_no"))
+                            info.put("skypass_source", "mygroup")
+                        }
+                        if (info.optString("tier").isBlank() && pinfo.optString("tier").isNotBlank()) {
+                            info.put("tier", pinfo.optString("tier"))
+                            info.put("tier_source", "mygroup")
+                        }
+                    }
+                }
                 val cookies = KalAuth.cookieSummary()
                 val href = currentUrl().ifBlank { state.optString("href") }
                 val loginUrl = isLoginUrl(href)
@@ -373,26 +393,36 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
                         // 계속 진행해 DOM 이 비면 아래 파싱에서 null 로 보고됩니다.
                     }
                 }
-                // SPA 가 마일리지를 그릴 때까지 짧게 기다립니다.
-                val until = SystemClock.elapsedRealtime() + minOf(8_000L, timeoutLeft(deadline))
+                // v2.18 실측: 마일리지 화면은 SPA 가 늦게 그립니다(실기기에서 8초 뒤에도 25자, 10~20초대에 값 표시).
+                //   보유 마일리지 숫자(.mileage-my__point)가 보일 때까지 최대 25초까지 기다립니다.
+                val until = SystemClock.elapsedRealtime() + minOf(25_000L, timeoutLeft(deadline))
+                var probed = false
                 while (SystemClock.elapsedRealtime() < until) {
                     if (isLoginUrl(currentUrl())) return@withLock loginRequired("kal_mileage", started, "대한항공 로그인이 필요합니다.")
                     val probe = evalScript(KAL_MILEAGE_PROBE_JS)
-                    if (probe == "1") break
+                    if (probe == "1") { probed = true; break }
                     sleepQuietly(WAIT_POLL_MS)
                 }
                 val js = evalJson(KAL_MILEAGE_JS) ?: return@withLock error(
                     "kal_mileage", "parse_failed", started, "대한항공 마일리지 화면을 읽지 못했습니다."
                 )
+                // v2.18: 마일리지 화면에는 등급이 없어, 비어 있으면 마이페이지 패널에서 읽어 보탭니다.
+                var tier = js.optString("tier").trim()
+                if (tier.isBlank()) {
+                    val pinfo = readMyPanel(deadline)
+                    if (pinfo != null && pinfo.optString("tier").isNotBlank()) tier = pinfo.optString("tier").trim()
+                }
                 val out = JSONObject()
                 out.put("ok", true)
                 out.put("type", "kal_mileage")
                 out.put("site", SITE)
                 out.put("total_mileage", js.opt("total_mileage") ?: JSONObject.NULL)
                 out.put("available_mileage", js.opt("available_mileage") ?: JSONObject.NULL)
-                out.put("tier", js.optString("tier"))
+                out.put("available_source", js.optString("available_source"))
+                out.put("tier", tier)
                 out.put("expiring", js.optJSONArray("expiring") ?: JSONArray())
                 out.put("candidates", js.optJSONArray("candidates") ?: JSONArray())
+                out.put("boxes", js.optJSONArray("boxes") ?: JSONArray())
                 out.put("parse_warning", if (js.isNull("total_mileage") && js.isNull("available_mileage")) "mileage_not_parsed" else "")
                 out.put("url", currentUrl())
                 out.put("title", js.optString("title"))
@@ -937,12 +967,17 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
         return pick?.optBoolean("clicked") == true
     }
 
-    /** 가는 날/오는 날 버튼 → 달력 모달(ui-datepicker__td)에서 날짜 셀 클릭 */
-    private fun pickDateModal(field: String, date: String, deadline: Long, steps: JSONArray): Boolean {
-        val open = evalJson(KAL_OPEN_FIELD_JS.replace("__FIELD__", jsLiteral(field)))
-        steps.put(JSONObject().put("step", "open_" + field).put("result", open ?: JSONObject.NULL))
-        if (open == null || !open.optBoolean("clicked")) return false
-        sleepQuietly(700L)
+    /** 가는 날/오는 날 버튼 → 달력 모달(ui-datepicker__td)에서 날짜 셀 클릭
+     *  v2.18: openField=false 면 이미 열린 달력에서 바로 고릅니다(왕복: 출발일 뒤 달력이 열린 채 남음).
+     *  confirmAfter=false 면 날짜 선택 뒤 확인(선택) 버튼을 누르지 않고 달력을 열린 채 둡니다. */
+    private fun pickDateModal(field: String, date: String, deadline: Long, steps: JSONArray,
+                              openField: Boolean = true, confirmAfter: Boolean = true): Boolean {
+        if (openField) {
+            val open = evalJson(KAL_OPEN_FIELD_JS.replace("__FIELD__", jsLiteral(field)))
+            steps.put(JSONObject().put("step", "open_" + field).put("result", open ?: JSONObject.NULL))
+            if (open == null || !open.optBoolean("clicked")) return false
+            sleepQuietly(700L)
+        }
         // 달력은 두 달씩 보이므로, 목표 월이 보일 때까지 다음/이전 달을 눌러 이동합니다(최대 14회).
         for (attempt in 0 until 14) {
             if (SystemClock.elapsedRealtime() >= deadline) break
@@ -950,10 +985,16 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
             steps.put(JSONObject().put("step", "date_" + field + "_" + attempt).put("result", r ?: JSONObject.NULL))
             if (r != null && r.optBoolean("clicked")) {
                 sleepQuietly(500L)
-                // 확인 버튼이 있는 달력이면 눌러 닫습니다.
-                evalJson(KAL_CONFIRM_MODAL_JS)
-                sleepQuietly(400L)
+                if (confirmAfter) {
+                    evalJson(KAL_CONFIRM_MODAL_JS)
+                    sleepQuietly(400L)
+                }
                 return true
+            }
+            val months = r?.optJSONArray("months")
+            if (r != null && r.optString("via") == "kds_calendar" && (months == null || months.length() == 0)) {
+                // 달력이 열려 있지 않습니다(왕복 출발일 뒤 닫히는 레이아웃 등).
+                break
             }
             val nav = r?.optString("need_nav").orEmpty()
             if (nav != "next" && nav != "prev") break
@@ -964,18 +1005,36 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
         return false
     }
 
-    /** 좌석 등급 버튼 → 모달/목록에서 등급 선택 후 확인 */
+    /** 좌석 등급 버튼 → 모달/목록에서 등급 선택(실측: #seatModal 라디오 라벨 + '저장 및 닫기') */
     private fun pickCabinModal(cabin: String, deadline: Long, steps: JSONArray): Boolean {
         val open = evalJson(KAL_OPEN_FIELD_JS.replace("__FIELD__", jsLiteral("cabin")))
         steps.put(JSONObject().put("step", "open_cabin").put("result", open ?: JSONObject.NULL))
         if (open == null || !open.optBoolean("clicked")) return false
-        sleepQuietly(600L)
+        sleepQuietly(700L)
         val pick = evalJson(KAL_PICK_CABIN_JS.replace("__CABIN__", jsLiteral(cabin)))
         steps.put(JSONObject().put("step", "pick_cabin").put("result", pick ?: JSONObject.NULL))
+        if (pick == null || !pick.optBoolean("clicked")) return false
+        if (!pick.optBoolean("saved")) {
+            // 구형 모달: 확인 버튼이 따로 있는 경우
+            evalJson(KAL_CONFIRM_MODAL_JS)
+        }
+        sleepQuietly(500L)
+        return true
+    }
+
+    /** v2.18: 탑승객 모달(#passengerModal)에서 성인·소아·유아 수를 맞추고 닫습니다(기본 성인 1). */
+    private fun pickPassengerModal(adults: Int, children: Int, infants: Int, deadline: Long, steps: JSONArray): Boolean {
+        val open = evalJson(KAL_OPEN_FIELD_JS.replace("__FIELD__", jsLiteral("passenger")))
+        steps.put(JSONObject().put("step", "open_passenger").put("result", open ?: JSONObject.NULL))
+        if (open == null || !open.optBoolean("clicked")) return false
+        sleepQuietly(700L)
+        val pick = evalJson(KAL_PICK_PASSENGER_JS
+            .replace("__ADULTS__", adults.toString())
+            .replace("__CHILDREN__", children.toString())
+            .replace("__INFANTS__", infants.toString()))
+        steps.put(JSONObject().put("step", "pick_passenger").put("result", pick ?: JSONObject.NULL))
         sleepQuietly(400L)
-        evalJson(KAL_CONFIRM_MODAL_JS)
-        sleepQuietly(400L)
-        return pick?.optBoolean("clicked") == true
+        return pick != null && pick.optBoolean("saved")
     }
 
     private fun buildBookingUrl(award: Boolean): String =
@@ -1067,16 +1126,23 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
             if (ok) fill.put("destination_input", true)
         }
         if (!fill.optBoolean("depart_input")) {
-            val ok = pickDateModal("depart", depart, deadline, steps)
+            val keepOpen = (trip == "RT" && ret.isNotBlank())
+            val ok = pickDateModal("depart", depart, deadline, steps, true, !keepOpen)
             if (ok) fill.put("depart_input", true)
         }
         if (trip == "RT" && ret.isNotBlank() && !fill.optBoolean("return_input")) {
-            val ok = pickDateModal("return", ret, deadline, steps)
+            // v2.18 실측(왕복): 출발일을 고른 뒤에도 달력이 열린 채 남아 있어 바로 오는 날을 고릅니다.
+            var ok = pickDateModal("return", ret, deadline, steps, false, true)
+            if (!ok) ok = pickDateModal("return", ret, deadline, steps, true, true)
             if (ok) fill.put("return_input", true)
         }
         if (!fill.optBoolean("cabin")) {
             val ok = pickCabinModal(cabin, deadline, steps)
             if (ok) fill.put("cabin", true)
+        }
+        if (!fill.optBoolean("passengers") && (adults > 1 || children > 0 || infants > 0)) {
+            val ok = pickPassengerModal(adults, children, infants, deadline, steps)
+            if (ok) fill.put("passengers", true)
         }
         fill.put("modal_steps", steps)
         if (!fill.optBoolean("origin_input") || !fill.optBoolean("destination_input") || !fill.optBoolean("depart_input")) {
@@ -1536,6 +1602,38 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
         if (subject.isNotBlank()) o.put("subject", subject)
         BridgeState.log(type + " 중단 · " + message)
         return o
+    }
+
+    /**
+     * v2.18: 로그인된 홈의 마이페이지 패널(shadow DOM)을 열어 회원명·회원 번호·회원 등급을 읽습니다.
+     *   실측: kc-my-panel → kc-button.my-btn → shadow 의 button#my-panel-btn[aria-expanded]
+     *   패널 값: a.mygroup__name-link(회원명), .mygroup__group-info.-member(member, 로딩 중이면 -loading)
+     *   값이 없으면 null. 읽은 뒤 패널은 다시 닫아 둡니다(실패해도 무시).
+     */
+    private fun jsonPut(obj: JSONObject, key: String, value: String) {
+        obj.put(key, value)
+    }
+
+    private fun readMyPanel(deadline: Long): JSONObject? {
+        return try {
+            val open = evalJson(KAL_OPEN_MY_JS.replace("__MODE__", jsLiteral("open")))
+            if (open == null || !open.optBoolean("found")) return null
+            val until = SystemClock.elapsedRealtime() + minOf(7_000L, timeoutLeft(deadline))
+            var last: JSONObject? = null
+            while (SystemClock.elapsedRealtime() < until) {
+                val r = evalJson(KAL_MYGROUP_JS)
+                if (r != null) {
+                    last = r
+                    if (r.optBoolean("ready")) break
+                }
+                sleepQuietly(300L)
+            }
+            evalJson(KAL_OPEN_MY_JS.replace("__MODE__", jsLiteral("close")))
+            if (last != null && last.optBoolean("ready")) last else null
+        } catch (t: Throwable) {
+            Log.w(TAG, "마이페이지 패널 읽기 실패: " + t.message)
+            null
+        }
     }
 
     private fun maskSkypass(raw: String): String {
@@ -2091,11 +2189,49 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
         (function () {
           try {
             function norm(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); }
-            var body = norm(document.body ? (document.body.innerText || document.body.textContent) : '');
-            var out = { ok: true, href: String(location.href || ''), title: String(document.title || ''),
-              body_len: body.length, logged_in: null, login_evidence: '',
-              logout_text: false, login_text: false, header_login_button: false, logout_button: false,
-              member_name: '', member_name_source: '', skypass_no: '', skypass_source: '', tier: '' };
+            // v2.18 실측: 대한항공은 Stencil(KDS·ke-*) 웹컴포넌트의 shadow DOM 안에 실제 버튼·라벨이 있습니다.
+            //   (로그아웃 버튼·마이페이지 패널·회원 등급/회원 번호·로딩 표시가 모두 shadow 경계 안쪽)
+            function kids(el) {
+              var c = (el && (el.children || el.childNodes)) || [];
+              var out = [];
+              for (var i = 0; i < c.length; i++) { var n = c[i]; if (!n) continue; if (n.nodeType && n.nodeType !== 1) continue; out.push(n); }
+              return out;
+            }
+            function deepAll(root, acc) {
+              acc = acc || [];
+              var c = kids(root);
+              for (var i = 0; i < c.length; i++) {
+                var el = c[i];
+                acc.push(el);
+                if (el.shadowRoot) deepAll(el.shadowRoot, acc);
+                deepAll(el, acc);
+              }
+              return acc;
+            }
+            function dq(sel) {
+              var all = deepAll(document.body || document.documentElement || document);
+              var res = [];
+              for (var i = 0; i < all.length; i++) {
+                try { if (all[i].matches && all[i].matches(sel)) res.push(all[i]); } catch (e) {}
+              }
+              return res;
+            }
+            // 화면에 읽히는 글자만(시각적으로 숨긴 _hidden·aria-hidden 제외 — '복사하기'·'SKYTEAM' 같은 보조문구 제거)
+            function vtext(el) {
+              var out = '';
+              var c = (el && el.childNodes) || [];
+              for (var i = 0; i < c.length; i++) {
+                var n = c[i];
+                if (!n) continue;
+                if (n.nodeType === 3) { out += String(n.textContent || ''); continue; }
+                if (n.nodeType && n.nodeType !== 1) continue;
+                var cls = ' ' + String(n.className || '') + ' ';
+                if (cls.indexOf(' _hidden ') >= 0) continue;
+                if (n.getAttribute && (n.getAttribute('aria-hidden') === 'true' || (n.hasAttribute && n.hasAttribute('hidden')))) continue;
+                out += ' ' + vtext(n);
+              }
+              return out;
+            }
             function visible(el) {
               try {
                 if (!el || el.hidden) return false;
@@ -2111,44 +2247,95 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
                 return true;
               } catch (e) { return true; }
             }
-            var btns = [];
-            try { btns = document.querySelectorAll('a, button, [role="button"]'); } catch (e) {}
+            function upNode(el) {
+              var p = (el && (el.parentElement || el.parentNode)) || null;
+              if (p && p.nodeType === 11 && p.host) return p.host;
+              return p;
+            }
+            function upHas(el, re) {
+              var p = el, n = 0;
+              while (p && n < 16) {
+                var hay = String(p.tagName || '') + ' ' + String(p.className || '') + ' ' + String(p.id || '');
+                if (re.test(hay)) return true;
+                p = upNode(p); n++;
+              }
+              return false;
+            }
+            var bodyRaw = (document.body ? (document.body.innerText || document.body.textContent) : '');
+            var body = norm(bodyRaw);
+            var out = { ok: true, href: String(location.href || ''), title: String(document.title || ''),
+              body_len: body.length, logged_in: null, login_evidence: '',
+              logout_text: false, login_text: false, header_login_button: false, logout_button: false,
+              member_name: '', member_name_source: '', skypass_no: '', skypass_source: '', tier: '', tier_source: '',
+              mygroup_ready: false };
+            var btns = dq('a, button, [role="button"], kc-button');
             for (var i = 0; i < btns.length; i++) {
-              if (!visible(btns[i])) continue;
-              var t = norm(btns[i].innerText || btns[i].textContent || '');
+              var b = btns[i];
+              if (!visible(b)) continue;
+              var t = norm(vtext(b) || (b.getAttribute ? (b.getAttribute('aria-label') || '') : ''));
               if (/^(로그아웃|Log\s*out|Sign\s*out)$/i.test(t)) { out.logout_text = true; out.logout_button = true; }
-              if (/^(로그인|Sign\s*in|Log\s*in)$/i.test(t)) out.login_text = true;
+              if (/^(로그인|Sign\s*in|Log\s*in)$/i.test(t)) {
+                out.login_text = true;
+                if (upHas(b, /header|gnb|util/i)) out.header_login_button = true;
+              }
             }
             // v2.17 보완(kal-status 오탐): 본문 어딘가의 '로그인/로그아웃' 글자만으로 판정하지 않습니다.
             // 실제 보이는 버튼·헤더 버튼·세션 만료 문구 같은 명시 근거만 씁니다.
-            // v2.16: 홈에서 로그인 풀림을 놓치는 케이스 보강.
-            // 헤더/GNB 영역에 '로그인' 버튼이 또렷이 있으면 본문 어딘가의 '로그아웃' 글자보다 우선합니다.
-            var headerLoginBtn = false;
-            try {
-              var scopes = document.querySelectorAll('header, nav, [class*="gnb"], [class*="header"], [class*="util"]');
-              for (var hi = 0; hi < scopes.length && !headerLoginBtn; hi++) {
-                var hbtns = scopes[hi].querySelectorAll ? scopes[hi].querySelectorAll('a, button, [role="button"]') : [];
-                for (var hb = 0; hb < hbtns.length; hb++) {
-                  if (!visible(hbtns[hb])) continue;
-                  var ht = norm(hbtns[hb].innerText || hbtns[hb].textContent || '');
-                  if (/^(로그인|Sign\s*in|Log\s*in)$/i.test(ht)) { headerLoginBtn = true; break; }
-                }
-              }
-            } catch (e9) {}
-            out.header_login_button = headerLoginBtn;
             if (/세션이\s*만료|로그인이\s*필요합니다|다시\s*로그인/.test(body)) {
               out.logged_in = false; out.login_evidence = 'session_expired_text';
-            } else if (headerLoginBtn && out.logout_button) {
+            } else if (out.header_login_button && out.logout_button) {
               out.logged_in = null; out.login_evidence = 'conflicting_login_logout_buttons';
-            } else if (headerLoginBtn) {
+            } else if (out.header_login_button) {
               out.logged_in = false; out.login_evidence = 'header_login_button';
             } else if (out.logout_button) { out.logged_in = true; out.login_evidence = 'logout_button'; }
             else if (String(location.href || '').toLowerCase().indexOf('/login') >= 0) { out.logged_in = false; out.login_evidence = 'login_page'; }
             else if (out.login_text) { out.logged_in = false; out.login_evidence = 'login_text'; }
 
-            var m = body.match(/([가-힣A-Za-z]{1,12})\s*(?:님|고객님)\s*(?:환영|반갑|안녕)/) ||
-                    body.match(/(?:환영합니다|반갑습니다),?\s*([가-힣A-Za-z]{1,12})\s*님/);
-            if (m) { out.member_name = norm(m[1]); out.member_name_source = 'welcome_text'; }
+            // v2.18 실측(회원 정보): 마이페이지 패널(ringbox) 안
+            //   회원명  a.mygroup__name-link  (예: 홍길동)
+            //   회원 등급  .mygroup__group-info.-member → .mygroup__seperate → .mygroup__label '회원 등급' + strong.mygroup__bold '스카이패스 클럽'
+            //   회원 번호  같은 줄 .mygroup__label '회원 번호' + span.mygroup__value '1234 5678 9012'
+            //   로딩 중이면 클래스에 -loading 이 붙고 값이 비어 있습니다.
+            var groups = dq('.mygroup__group-info');
+            for (var gi = 0; gi < groups.length; gi++) {
+              var g = groups[gi];
+              var gcls = ' ' + String(g.className || '') + ' ';
+              if (gcls.indexOf(' -loading ') >= 0) continue;
+              var seps = [];
+              try { seps = g.querySelectorAll('.mygroup__seperate'); } catch (e) {}
+              for (var si = 0; si < seps.length; si++) {
+                var sep = seps[si];
+                var labEl = sep.querySelector ? sep.querySelector('.mygroup__label') : null;
+                var valEl = sep.querySelector ? (sep.querySelector('.mygroup__bold') || sep.querySelector('.mygroup__value')) : null;
+                var lab = norm(labEl ? vtext(labEl) : '');
+                var val = norm(valEl ? vtext(valEl) : '');
+                if (!val) continue;
+                if (/등급/.test(lab) && !out.tier) { out.tier = val; out.tier_source = 'mygroup'; }
+                if (/회원\s*번호|회원번호|스카이패스|SKYPASS|Member/i.test(lab) && !out.skypass_no) {
+                  out.skypass_no = val; out.skypass_source = 'mygroup';
+                }
+              }
+            }
+            var nameL = dq('.mygroup__name-link');
+            for (var ni = 0; ni < nameL.length; ni++) {
+              var nt = norm(vtext(nameL[ni]));
+              if (nt && nt.length <= 24 && !/로그인|로그아웃|마이페이지/.test(nt)) { out.member_name = nt; out.member_name_source = 'mygroup_name'; break; }
+            }
+            if (!out.member_name) {
+              var nameBox = dq('.mygroup__name');
+              for (var nb = 0; nb < nameBox.length; nb++) {
+                var nt2 = norm(vtext(nameBox[nb]));
+                if (nt2 && nt2.length <= 24 && !/로그인|로그아웃|마이페이지/.test(nt2)) { out.member_name = nt2; out.member_name_source = 'mygroup_name'; break; }
+              }
+            }
+            out.mygroup_ready = !!(out.member_name || out.skypass_no || out.tier);
+
+            // 폴백(패널을 못 읽었을 때): 본문 인사말·일반 셀렉터·정규식
+            if (!out.member_name) {
+              var m = body.match(/([가-힣A-Za-z]{1,12})\s*(?:님|고객님)\s*(?:환영|반갑|안녕)/) ||
+                      body.match(/(?:환영합니다|반갑습니다),?\s*([가-힣A-Za-z]{1,12})\s*님/);
+              if (m) { out.member_name = norm(m[1]); out.member_name_source = 'welcome_text'; }
+            }
             if (!out.member_name) {
               var sels = ['[class*="member"]', '[class*="userName"]', '[class*="user-name"]', '[class*="user_name"]',
                 '[class*="loginName"]', '[class*="login-name"]', '[class*="memberName"]', '[class*="member_name"]',
@@ -2165,12 +2352,16 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
                 }
               }
             }
-            var sk = body.match(/(?:스카이패스|SKYPASS|회원\s*번호|회원번호|Member\s*No\.?)\D{0,12}(\d{2,4}[-\s]?\d{3,4}[-\s]?\d{2,4}|\d{8,16})/i) ||
-                     body.match(/\b(\d{4}[-\s]\d{4}[-\s]\d{4})\b/);
-            if (sk) { out.skypass_no = norm(sk[1]); out.skypass_source = 'regex'; }
-            var tm = body.match(/(?:회원\s*등급|등급|Tier|Membership)\s*[:：]?\s*(Million\s*Miler|Morning\s*Calm\s*Premium|Morning\s*Calm|Elite\s*Plus|Elite|클럽\s*회원|일반\s*회원)/i) ||
-                     body.match(/(Million\s*Miler|Morning\s*Calm\s*Premium|Morning\s*Calm|Elite\s*Plus|Elite|클럽\s*회원|일반\s*회원)/i);
-            if (tm) out.tier = norm(tm[1]);
+            if (!out.skypass_no) {
+              var sk = body.match(/(?:스카이패스|SKYPASS|회원\s*번호|회원번호|Member\s*No\.?)\D{0,12}(\d{2,4}[-\s]?\d{3,4}[-\s]?\d{2,4}|\d{8,16})/i) ||
+                       body.match(/\b(\d{4}[-\s]\d{4}[-\s]\d{4})\b/);
+              if (sk) { out.skypass_no = norm(sk[1]); out.skypass_source = 'regex'; }
+            }
+            if (!out.tier) {
+              var tm = body.match(/(?:회원\s*등급|등급|Tier|Membership)\s*[:：]?\s*(Million\s*Miler|Morning\s*Calm\s*Premium|Morning\s*Calm|Elite\s*Plus|Elite|스카이패스\s*클럽|프레스티지\s*플러스|프레스티지|일등석|클럽\s*회원|일반\s*회원)/i) ||
+                       body.match(/(Million\s*Miler|Morning\s*Calm\s*Premium|Morning\s*Calm|Elite\s*Plus|Elite|클럽\s*회원|일반\s*회원)/i);
+              if (tm) out.tier = norm(tm[1]);
+            }
             return JSON.stringify(out);
           } catch (e) { return JSON.stringify({ ok: false, error: String(e) }); }
         })()
@@ -2276,6 +2467,11 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
               var ce = clickables[c];
               var ct = norm(ce.innerText || ce.textContent || '');
               if (!ct || ct.length > 16) continue;
+              // v2.18: 숨은 좌석등급 모달(#seatModal) 안의 라디오 라벨을 '등급 선택'으로 오인해 누르지 않도록,
+              //   실제 버튼 계열(BUTTON/A/role=button/role=radio)만 누릅니다. 실페이지 등급은 모달 단계에서 고릅니다.
+              var ctag = String(ce.tagName || '').toUpperCase();
+              var crole = ce.getAttribute ? String(ce.getAttribute('role') || '') : '';
+              if (!(ctag === 'BUTTON' || ctag === 'A' || crole === 'button' || crole === 'radio')) continue;
               if (cabinWant.test(ct)) { try { ce.click(); out.cabin = true; out.filled.push('cabin:' + ct); } catch (e3) {} }
             }
             if (!out.cabin) out.missing.push('cabin');
@@ -2390,20 +2586,148 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
         (function () {
           try {
             function norm(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); }
+            // v2.18 실측: 대한항공 예매 검색 폼(booking/search)은 KDS 웹컴포넌트 + shadow DOM 구조입니다.
+            //   출발지  kds-fromto → kds-fromto_1(shadow) → button.ui-fromto__button.-order1  "출발지 SEL 서울/모든 공항"
+            //   도착지  같은 shadow 안 두 번째 button.ui-fromto__button.-order3  "To 도착지"
+            //   가는 날  kds-dateinput → kds-dateinput_1(shadow) → button.ui-booking-tool__button "출발일 가는 날"
+            //   오는 날  같은 shadow 안 return 버튼
+            //   탑승객  kds-passenger → shadow → button.ui-booking-tool__button "성인 1 명 소아 0 명 유아 0 명"
+            //   좌석 등급 kds-class → shadow → button.ui-booking-tool__button.-selected
+            function kids(el) {
+              var c = (el && (el.children || el.childNodes)) || [];
+              var out = [];
+              for (var i = 0; i < c.length; i++) { var n = c[i]; if (!n) continue; if (n.nodeType && n.nodeType !== 1) continue; out.push(n); }
+              return out;
+            }
+            function deepAll(root, acc) {
+              acc = acc || [];
+              var c = kids(root);
+              for (var i = 0; i < c.length; i++) {
+                var el = c[i];
+                acc.push(el);
+                if (el.shadowRoot) deepAll(el.shadowRoot, acc);
+                deepAll(el, acc);
+              }
+              return acc;
+            }
+            function dqIn(root, sel) {
+              var all = deepAll(root, []);
+              var res = [];
+              for (var i = 0; i < all.length; i++) {
+                try { if (all[i].matches && all[i].matches(sel)) res.push(all[i]); } catch (e) {}
+              }
+              return res;
+            }
+            function dq(sel) { return dqIn(document.body || document.documentElement || document, sel); }
+            function vtext(el) {
+              var out = '';
+              var c = (el && el.childNodes) || [];
+              for (var i = 0; i < c.length; i++) {
+                var n = c[i];
+                if (!n) continue;
+                if (n.nodeType === 3) { out += String(n.textContent || ''); continue; }
+                if (n.nodeType && n.nodeType !== 1) continue;
+                var cls = ' ' + String(n.className || '') + ' ';
+                if (cls.indexOf(' _hidden ') >= 0) continue;
+                out += ' ' + vtext(n);
+              }
+              return out;
+            }
+            function hostText(el) {
+              var r = null;
+              try { r = el.getRootNode ? el.getRootNode() : null; } catch (e) {}
+              var h = r && r.host ? r.host : null;
+              if (!h) return '';
+              var t = '';
+              try { t = norm(h.innerText || h.textContent || ''); } catch (e2) {}
+              return t;
+            }
+            function usable(el) {
+              if (!el) return false;
+              if (el.disabled) return false;
+              var a = el.getAttribute ? el.getAttribute('aria-disabled') : null;
+              if (a === 'true') return false;
+              return true;
+            }
             var field = __FIELD__;
+            var out = { ok: true, step: 'open_field', field: field, clicked: false, label: '', via: '' };
+            var cands = [];
+            var i;
+            if (field === 'origin' || field === 'destination') {
+              var ft = dq('button.ui-fromto__button');
+              for (i = 0; i < ft.length; i++) {
+                if (!usable(ft[i])) continue;
+                var tx = norm(vtext(ft[i]) || hostText(ft[i]));
+                var cls = ' ' + String(ft[i].className || '') + ' ';
+                if (field === 'origin' && (/^출발지/.test(tx) || cls.indexOf(' -order1 ') >= 0) && !/^To\b/.test(tx)) {
+                  cands.push({ el: ft[i], label: tx, via: 'kds_fromto' });
+                }
+                if (field === 'destination' && (/^To\b/.test(tx) || /도착지/.test(tx) || cls.indexOf(' -order3 ') >= 0)) {
+                  cands.push({ el: ft[i], label: tx, via: 'kds_fromto' });
+                }
+              }
+            } else if (field === 'depart' || field === 'return') {
+              var btns = dq('button.ui-booking-tool__button');
+              for (i = 0; i < btns.length; i++) {
+                if (!usable(btns[i])) continue;
+                var ht = hostText(btns[i]);
+                var bt = norm(vtext(btns[i]));
+                var inDate = /출발일|가는\s*날|오는\s*날/.test(ht) && !/탑승객|성인\s*\d|좌석\s*등급/.test(ht);
+                if (!inDate) continue;
+                if (field === 'depart' && (/출발일/.test(bt) || /가는\s*날/.test(bt))) cands.push({ el: btns[i], label: bt, via: 'kds_dateinput' });
+                if (field === 'return' && (/오는\s*날|귀국/.test(bt)) && !/출발일|가는\s*날/.test(bt)) cands.push({ el: btns[i], label: bt, via: 'kds_dateinput' });
+              }
+              if (!cands.length && field === 'depart') {
+                var dis = dq('kds-dateinput');
+                for (i = 0; i < dis.length; i++) {
+                  var db = dqIn(dis[i], 'button.ui-booking-tool__button');
+                  if (db.length && usable(db[0])) { cands.push({ el: db[0], label: norm(vtext(db[0])) || '가는 날', via: 'kds_dateinput' }); break; }
+                }
+              }
+              if (!cands.length && field === 'return') {
+                var dis2 = dq('kds-dateinput');
+                for (i = 0; i < dis2.length; i++) {
+                  var rb = dqIn(dis2[i], 'button.ui-booking-tool__button');
+                  if (rb.length > 1 && usable(rb[1])) { cands.push({ el: rb[1], label: norm(vtext(rb[1])) || '오는 날', via: 'kds_dateinput' }); break; }
+                }
+              }
+            } else if (field === 'cabin') {
+              var ch = dq('kds-class');
+              for (i = 0; i < ch.length; i++) {
+                var cb = dqIn(ch[i], 'button.ui-booking-tool__button');
+                if (cb.length && usable(cb[0])) {
+                  var cl = norm(vtext(cb[0])) || hostText(cb[0]) || '좌석 등급';
+                  cands.push({ el: cb[0], label: cl.slice(0, 40), via: 'kds_class' });
+                  break;
+                }
+              }
+            } else if (field === 'passenger') {
+              var ph = dq('kds-passenger');
+              for (i = 0; i < ph.length; i++) {
+                var pb = dqIn(ph[i], 'button.ui-booking-tool__button');
+                if (pb.length && usable(pb[0])) {
+                  cands.push({ el: pb[0], label: norm(vtext(pb[0])).slice(0, 40), via: 'kds_passenger' });
+                  break;
+                }
+              }
+            }
+            if (cands.length) {
+              try { cands[0].el.click(); out.clicked = true; out.label = cands[0].label.slice(0, 60); out.via = cands[0].via; } catch (e) {}
+              return JSON.stringify(out);
+            }
+            // 폴백(구조가 다를 때): 글자·title·aria 로 버튼 찾기
             var pats = {
               origin: [/^출발지/, /출발지\s*선택/, /출발\s*공항/, /출발\s*도시/, /From/i],
-              destination: [/^도착지/, /도착지\s*선택/, /도착\s*공항/, /도착\s*도시/, /To/i],
+              destination: [/^도착지/, /도착지\s*선택/, /도착\s*공항/, /도착지\s*도시/, /To/i],
               depart: [/가는\s*날/, /출발일/, /Depart/i],
               return: [/오는\s*날/, /귀국일/, /Return/i],
               cabin: [/좌석\s*등급/, /모든\s*클래스/, /클래스\s*선택/, /Cabin/i]
             };
             var list = pats[field] || [];
-            var out = { ok: true, step: 'open_field', field: field, clicked: false, label: '' };
             var els = document.querySelectorAll('button, a, [role="button"], [tabindex]');
             var best = null; var bestLen = 9999;
-            for (var i = 0; i < els.length; i++) {
-              var el = els[i];
+            for (var i2 = 0; i2 < els.length; i2++) {
+              var el = els[i2];
               var t = norm(el.innerText || el.textContent || '');
               if (el.getAttribute && (el.getAttribute('aria-hidden') === 'true' || el.getAttribute('aria-disabled') === 'true' || el.disabled)) continue;
               var aria = norm(el.getAttribute ? (el.getAttribute('aria-label') || '') : '');
@@ -2414,7 +2738,7 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
                 if (list[p].test(hay) && hay.length < bestLen) { best = el; bestLen = hay.length; out.label = hay.slice(0, 60); break; }
               }
             }
-            if (best) { try { best.click(); out.clicked = true; } catch (e) {} }
+            if (best) { try { best.click(); out.clicked = true; out.via = 'legacy'; } catch (e3) {} }
             return JSON.stringify(out);
           } catch (e) { return JSON.stringify({ ok: false, step: 'open_field', clicked: false, error: String(e) }); }
         })()
@@ -2425,9 +2749,81 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
         (function () {
           try {
             function norm(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); }
+            // v2.18 실측(공항 검색 모달 #airportModal):
+            //   kds-autocomplete → kds-autocomplete_1(shadow) → input.ui-form-field__item-element(role=combobox, placeholder="도시, 공항")
+            //   결과: 같은 shadow 안 ul.ui-autocomplete__list > li.ui-autocomplete__list-item[role="option"]  "서울/김포, 대한민국 GMP"
+            function kids(el) {
+              var c = (el && (el.children || el.childNodes)) || [];
+              var out = [];
+              for (var i = 0; i < c.length; i++) { var n = c[i]; if (!n) continue; if (n.nodeType && n.nodeType !== 1) continue; out.push(n); }
+              return out;
+            }
+            function deepAll(root, acc) {
+              acc = acc || [];
+              var c = kids(root);
+              for (var i = 0; i < c.length; i++) {
+                var el = c[i];
+                acc.push(el);
+                if (el.shadowRoot) deepAll(el.shadowRoot, acc);
+                deepAll(el, acc);
+              }
+              return acc;
+            }
+            function dqIn(root, sel) {
+              var all = deepAll(root, []);
+              var res = [];
+              for (var i = 0; i < all.length; i++) {
+                try { if (all[i].matches && all[i].matches(sel)) res.push(all[i]); } catch (e) {}
+              }
+              return res;
+            }
+            function vtext(el) {
+              var out = '';
+              var c = (el && el.childNodes) || [];
+              for (var i = 0; i < c.length; i++) {
+                var n = c[i];
+                if (!n) continue;
+                if (n.nodeType === 3) { out += String(n.textContent || ''); continue; }
+                if (n.nodeType && n.nodeType !== 1) continue;
+                var cls = ' ' + String(n.className || '') + ' ';
+                if (cls.indexOf(' _hidden ') >= 0) continue;
+                out += ' ' + vtext(n);
+              }
+              return out;
+            }
+            function setInput(el, s) {
+              try {
+                var proto = (typeof HTMLInputElement !== 'undefined') ? HTMLInputElement.prototype : null;
+                var desc = proto && Object.getOwnPropertyDescriptor ? Object.getOwnPropertyDescriptor(proto, 'value') : null;
+                if (desc && desc.set) desc.set.call(el, s); else el.value = s;
+              } catch (e) { try { el.value = s; } catch (e2) {} }
+              try {
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                el.dispatchEvent(new Event('change', { bubbles: true }));
+                el.dispatchEvent(new Event('keyup', { bubbles: true }));
+              } catch (e3) {}
+              return true;
+            }
             var code = __CODE__, cities = __CITIES__, mode = __MODE__;
-            var out = { ok: true, step: 'pick_airport', mode: mode, code: code, clicked: false, typed: false, label: '' };
+            var out = { ok: true, step: 'pick_airport', mode: mode, code: code, clicked: false, typed: false, label: '', via: '' };
+            var modal = null;
+            try { modal = document.querySelector('#airportModal'); } catch (e0) {}
             if (mode === 'type') {
+              if (modal) {
+                var mins = dqIn(modal, 'input');
+                for (var mi = 0; mi < mins.length; mi++) {
+                  var mel = mins[mi];
+                  var mtype = String((mel.getAttribute && mel.getAttribute('type')) || 'text').toLowerCase();
+                  if (mtype === 'hidden' || mtype === 'radio' || mtype === 'checkbox' || mtype === 'password') continue;
+                  var mmeta = norm([(mel.getAttribute && mel.getAttribute('placeholder')) || '', (mel.getAttribute && mel.getAttribute('aria-label')) || '',
+                    (mel.getAttribute && mel.getAttribute('role')) || ''].join(' '));
+                  if (mel.getAttribute && mel.getAttribute('role') === 'combobox' || /도시|공항|검색|Search/i.test(mmeta)) {
+                    setInput(mel, code);
+                    out.typed = true; out.via = 'kds_autocomplete'; out.label = mmeta.slice(0, 60);
+                    return JSON.stringify(out);
+                  }
+                }
+              }
               var ins = document.querySelectorAll('input');
               for (var i = 0; i < ins.length; i++) {
                 var el = ins[i];
@@ -2437,37 +2833,48 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
                   el.getAttribute ? (el.getAttribute('aria-label') || '') : '',
                   el.getAttribute ? (el.getAttribute('title') || '') : ''].join(' '));
                 if (!/검색|출발지|도착지|도시|공항|Search/i.test(meta) && ins.length > 3) continue;
-                try {
-                  var proto = (typeof HTMLInputElement !== 'undefined') ? HTMLInputElement.prototype : null;
-                  var desc = proto && Object.getOwnPropertyDescriptor(proto, 'value');
-                  if (desc && desc.set) desc.set.call(el, code); else el.value = code;
-                  el.dispatchEvent(new Event('input', { bubbles: true }));
-                  el.dispatchEvent(new Event('change', { bubbles: true }));
-                  el.dispatchEvent(new Event('keyup', { bubbles: true }));
-                  out.typed = true; out.label = meta.slice(0, 60);
-                } catch (e) {}
+                setInput(el, code);
+                out.typed = true; out.label = meta.slice(0, 60);
                 break;
               }
               return JSON.stringify(out);
             }
-            var els = document.querySelectorAll('button, a, [role="button"], [role="option"], li');
             var codeRe = new RegExp('(^|[^A-Z])' + code + '([^A-Z]|$)');
-            var best = null; var bestScore = -1;
-            for (var k = 0; k < els.length; k++) {
-              var t = norm(els[k].innerText || els[k].textContent || '');
+            var pool = [];
+            if (modal) pool = dqIn(modal, '[role="option"], .ui-autocomplete__list-item');
+            var best = null; var bestScore = -1; var bestLen = 9999;
+            for (var k = 0; k < pool.length; k++) {
+              var t = norm(pool[k].innerText || pool[k].textContent || vtext(pool[k]));
               if (!t || t.length > 90) continue;
               var score = -1;
               if (codeRe.test(t)) score = 2;
               else {
-                for (var c = 0; c < cities.length; c++) {
-                  if (cities[c] && t.indexOf(cities[c]) >= 0) { score = 1; break; }
+                for (var c = 0; c < cities.length; c++) { if (cities[c] && t.indexOf(cities[c]) >= 0) { score = 1; break; } }
+              }
+              if (score < 0) continue;
+              if (score > bestScore || (score === bestScore && t.length < bestLen)) { best = pool[k]; bestScore = score; bestLen = t.length; out.label = t.slice(0, 60); }
+            }
+            if (best) {
+              try { best.click(); out.clicked = true; out.via = 'kds_autocomplete'; } catch (e2) {}
+              return JSON.stringify(out);
+            }
+            var els = document.querySelectorAll('button, a, [role="button"], [role="option"], li');
+            best = null; bestScore = -1;
+            for (var k2 = 0; k2 < els.length; k2++) {
+              var t2 = norm(els[k2].innerText || els[k2].textContent || '');
+              if (!t2 || t2.length > 90) continue;
+              var score2 = -1;
+              if (codeRe.test(t2)) score2 = 2;
+              else {
+                for (var c2 = 0; c2 < cities.length; c2++) {
+                  if (cities[c2] && t2.indexOf(cities[c2]) >= 0) { score2 = 1; break; }
                 }
               }
-              if (score > bestScore || (score === bestScore && best && t.length < norm(best.innerText || best.textContent || '').length)) {
-                if (score >= 0) { best = els[k]; bestScore = score; out.label = t.slice(0, 60); }
+              if (score2 > bestScore || (score2 === bestScore && best && t2.length < norm(best.innerText || best.textContent || '').length)) {
+                if (score2 >= 0) { best = els[k2]; bestScore = score2; out.label = t2.slice(0, 60); }
               }
             }
-            if (best) { try { best.click(); out.clicked = true; } catch (e2) {} }
+            if (best) { try { best.click(); out.clicked = true; } catch (e3) {} }
             return JSON.stringify(out);
           } catch (e) { return JSON.stringify({ ok: false, step: 'pick_airport', clicked: false, error: String(e) }); }
         })()
@@ -2478,37 +2885,128 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
         (function () {
           try {
             function norm(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); }
+            // v2.18 실측(달력 #quickCalendarModal): 두 달씩 렌더링됩니다.
+            //   div.ui-datepicker__calendar (월 블록) > span.ui-datepicker__calendar-month-text "2027년 1월"
+            //   td.ui-datepicker__td.-available > span.ui-datepicker__td-date "14"  (셀 자체가 role=button, tabindex=0)
+            //   이전/다음은 shadow 버튼 "지난 2달" / "다음 2달" (KAL_DATE_NAV_JS)
+            function kids(el) {
+              var c = (el && (el.children || el.childNodes)) || [];
+              var out = [];
+              for (var i = 0; i < c.length; i++) { var n = c[i]; if (!n) continue; if (n.nodeType && n.nodeType !== 1) continue; out.push(n); }
+              return out;
+            }
+            function deepAll(root, acc) {
+              acc = acc || [];
+              var c = kids(root);
+              for (var i = 0; i < c.length; i++) {
+                var el = c[i];
+                acc.push(el);
+                if (el.shadowRoot) deepAll(el.shadowRoot, acc);
+                deepAll(el, acc);
+              }
+              return acc;
+            }
+            function dqIn(root, sel) {
+              var all = deepAll(root, []);
+              var res = [];
+              for (var i = 0; i < all.length; i++) {
+                try { if (all[i].matches && all[i].matches(sel)) res.push(all[i]); } catch (e) {}
+              }
+              return res;
+            }
+            function vtext(el) {
+              var out = '';
+              var c = (el && el.childNodes) || [];
+              for (var i = 0; i < c.length; i++) {
+                var n = c[i];
+                if (!n) continue;
+                if (n.nodeType === 3) { out += String(n.textContent || ''); continue; }
+                if (n.nodeType && n.nodeType !== 1) continue;
+                var cls = ' ' + String(n.className || '') + ' ';
+                if (cls.indexOf(' _hidden ') >= 0) continue;
+                if (n.getAttribute && (n.getAttribute('aria-hidden') === 'true' || (n.hasAttribute && n.hasAttribute('hidden')))) continue;
+                out += ' ' + vtext(n);
+              }
+              return out;
+            }
             var date = __DATE__;
             var parts = String(date).split('-');
             var y = parseInt(parts[0], 10), m = parseInt(parts[1], 10), d = parseInt(parts[2], 10);
-            var out = { ok: true, step: 'pick_date', date: date, clicked: false, need_nav: '', months: [], label: '' };
+            var out = { ok: true, step: 'pick_date', date: date, clicked: false, need_nav: '', months: [], label: '', via: '' };
+            var cal = null;
+            try { cal = document.querySelector('#quickCalendarModal'); } catch (e0) {}
+            if (!cal) { try { cal = document.querySelector('.ui-datepicker__dialog'); } catch (e0b) {} }
+            if (cal) {
+              var blocks = [];
+              try { blocks = cal.querySelectorAll('div.ui-datepicker__calendar'); } catch (e) {}
+              var mon = [];
+              for (var b = 0; b < blocks.length; b++) {
+                var blk = blocks[b];
+                var tds = [];
+                try { tds = blk.querySelectorAll('td.ui-datepicker__td'); } catch (e2) {}
+                if (!tds.length) continue;
+                var mt = blk.querySelector ? blk.querySelector('.ui-datepicker__calendar-month-text') : null;
+                var mtxt = norm(mt ? vtext(mt) : (blk.innerText || ''));
+                var mm = mtxt.match(/(20\d{2})년\s*(\d{1,2})월/);
+                if (!mm) continue;
+                mon.push({ blk: blk, y: parseInt(mm[1], 10), m: parseInt(mm[2], 10) });
+              }
+              if (mon.length) {
+                out.via = 'kds_calendar';
+                for (var k = 0; k < mon.length; k++) out.months.push(mon[k].y + '-' + mon[k].m);
+                var target = null;
+                for (var k2 = 0; k2 < mon.length; k2++) { if (mon[k2].y === y && mon[k2].m === m) target = mon[k2]; }
+                if (!target) {
+                  var firstVal = mon[0].y * 12 + mon[0].m, lastVal = mon[mon.length - 1].y * 12 + mon[mon.length - 1].m, wantVal = y * 12 + m;
+                  out.need_nav = wantVal > lastVal ? 'next' : (wantVal < firstVal ? 'prev' : '');
+                  return JSON.stringify(out);
+                }
+                var cells = target.blk.querySelectorAll('td.ui-datepicker__td');
+                for (var c = 0; c < cells.length; c++) {
+                  var td = cells[c];
+                  var numEl = td.querySelector ? td.querySelector('.ui-datepicker__td-date') : null;
+                  var dayTxt = norm(numEl ? vtext(numEl) : (td.innerText || td.textContent || ''));
+                  var dm = dayTxt.match(/^(\d{1,2})/);
+                  if (!dm || parseInt(dm[1], 10) !== d) continue;
+                  var cls = ' ' + String(td.className || '') + ' ';
+                  if (/disabled|unavailable|-off/i.test(cls) || (td.getAttribute && td.getAttribute('aria-disabled') === 'true')) {
+                    out.label = 'unavailable';
+                    return JSON.stringify(out);
+                  }
+                  try { td.click(); out.clicked = true; out.label = norm(td.innerText || td.textContent || '').slice(0, 40); } catch (e3) {}
+                  return JSON.stringify(out);
+                }
+                out.label = 'day_not_found';
+                return JSON.stringify(out);
+              }
+            }
+            // 폴백(구조가 다를 때): 본문의 'YYYY년 M월' 글월과 td 셀 글자로 찾기
             var bodyText = norm(document.body ? (document.body.innerText || document.body.textContent) : '');
-            var monthRe = /(20\d{2})년\s*(\d{1,2})월/g; var mm; var seen = {};
-            while ((mm = monthRe.exec(bodyText)) !== null) {
-              var key = mm[1] + '-' + mm[2];
+            var monthRe = /(20\d{2})년\s*(\d{1,2})월/g; var mm2; var seen = {};
+            while ((mm2 = monthRe.exec(bodyText)) !== null) {
+              var key = mm2[1] + '-' + mm2[2];
               if (!seen[key]) { seen[key] = 1; out.months.push(key); }
             }
             var targetKey = y + '-' + m;
             if (out.months.length > 0 && out.months.indexOf(targetKey) < 0) {
               var first = out.months[0].split('-');
-              var firstVal = parseInt(first[0], 10) * 12 + parseInt(first[1], 10);
-              out.need_nav = (y * 12 + m) > firstVal ? 'next' : 'prev';
+              var firstVal2 = parseInt(first[0], 10) * 12 + parseInt(first[1], 10);
+              out.need_nav = (y * 12 + m) > firstVal2 ? 'next' : 'prev';
               return JSON.stringify(out);
             }
-            var cells = document.querySelectorAll('[class*="ui-datepicker__td"], td, [role="gridcell"], button');
-            for (var i = 0; i < cells.length; i++) {
-              var el = cells[i];
-              var cls = String(el.className || '');
-              if (/disabled|unavailable|-off|past/i.test(cls)) continue;
+            var cells2 = document.querySelectorAll('[class*="ui-datepicker__td"], td, [role="gridcell"], button');
+            for (var i = 0; i < cells2.length; i++) {
+              var el = cells2[i];
+              var cls2 = String(el.className || '');
+              if (/disabled|unavailable|-off|past/i.test(cls2)) continue;
               if (el.getAttribute && el.getAttribute('aria-disabled') === 'true') continue;
               var aria = norm(el.getAttribute ? (el.getAttribute('aria-label') || '') : '');
               var t = norm(el.innerText || el.textContent || '');
               var dayMatch = aria.match(/(\d{1,2})일/) || t.match(/^(\d{1,2})(\s|$)/);
               if (!dayMatch || parseInt(dayMatch[1], 10) !== d) continue;
-              if (/선택\s*불가능|unavailable/i.test(aria + ' ' + cls)) continue;
-              // 달력 셀답게 available 클래스가 있거나 aria 에 날짜 표기가 있는 것만 누릅니다.
-              if (cls.indexOf('ui-datepicker') < 0 && !/\d{1,2}일/.test(aria)) continue;
-              try { el.click(); out.clicked = true; out.label = (aria || t).slice(0, 60); } catch (e) {}
+              if (/선택\s*불가능|unavailable/i.test(aria + ' ' + cls2)) continue;
+              if (cls2.indexOf('ui-datepicker') < 0 && !/\d{1,2}일/.test(aria)) continue;
+              try { el.click(); out.clicked = true; out.label = (aria || t).slice(0, 60); } catch (e4) {}
               break;
             }
             if (!out.clicked && out.months.length === 0) out.need_nav = '';
@@ -2522,19 +3020,63 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
         (function () {
           try {
             function norm(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); }
+            // v2.18 실측: 달력은 두 달씩 보이고, 이동 버튼은 shadow 안 button.ui-button (글자 "지난 2달" / "다음 2달") 입니다.
+            function kids(el) {
+              var c = (el && (el.children || el.childNodes)) || [];
+              var out = [];
+              for (var i = 0; i < c.length; i++) { var n = c[i]; if (!n) continue; if (n.nodeType && n.nodeType !== 1) continue; out.push(n); }
+              return out;
+            }
+            function deepAll(root, acc) {
+              acc = acc || [];
+              var c = kids(root);
+              for (var i = 0; i < c.length; i++) {
+                var el = c[i];
+                acc.push(el);
+                if (el.shadowRoot) deepAll(el.shadowRoot, acc);
+                deepAll(el, acc);
+              }
+              return acc;
+            }
+            function dqIn(root, sel) {
+              var all = deepAll(root, []);
+              var res = [];
+              for (var i = 0; i < all.length; i++) {
+                try { if (all[i].matches && all[i].matches(sel)) res.push(all[i]); } catch (e) {}
+              }
+              return res;
+            }
             var nav = __NAV__;
-            var out = { ok: true, step: 'date_nav', nav: nav, clicked: false, label: '' };
+            var out = { ok: true, step: 'date_nav', nav: nav, clicked: false, label: '', via: '' };
             var pats = nav === 'next'
-              ? [/다음\s*달/, /다음/, /Next/i]
-              : [/이전\s*달/, /이전/, /Prev/i];
+              ? [/다음\s*2달/, /다음\s*달/, /다음/, /Next/i]
+              : [/지난\s*2달/, /이전\s*달/, /이전/, /Prev/i];
+            var cal = null;
+            try { cal = document.querySelector('#quickCalendarModal'); } catch (e0) {}
+            if (!cal) { try { cal = document.querySelector('.ui-datepicker__dialog'); } catch (e0b) {} }
+            if (cal) {
+              var pool = dqIn(cal, 'button, [role="button"]');
+              for (var i = 0; i < pool.length && !out.clicked; i++) {
+                var hay = norm(pool[i].innerText || pool[i].textContent || '') + ' ' +
+                  norm(pool[i].getAttribute ? (pool[i].getAttribute('aria-label') || '') : '');
+                if (/닫기|키보드|상세\s*안내|가까운\s*날짜|조회/i.test(hay)) continue;
+                for (var p = 0; p < pats.length; p++) {
+                  if (pats[p].test(hay)) {
+                    try { pool[i].click(); out.clicked = true; out.label = hay.slice(0, 40); out.via = 'kds_calendar'; } catch (e) {}
+                    break;
+                  }
+                }
+              }
+            }
+            if (out.clicked) return JSON.stringify(out);
             var els = document.querySelectorAll('button, a, [role="button"]');
-            for (var i = 0; i < els.length && !out.clicked; i++) {
-              var hay = norm((els[i].innerText || els[i].textContent || '') + ' ' +
-                (els[i].getAttribute ? (els[i].getAttribute('aria-label') || '') : ''));
-              if (!hay || hay.length > 40) continue;
-              for (var p = 0; p < pats.length; p++) {
-                if (pats[p].test(hay)) {
-                  try { els[i].click(); out.clicked = true; out.label = hay.slice(0, 40); } catch (e) {}
+            for (var j = 0; j < els.length && !out.clicked; j++) {
+              var hay2 = norm((els[j].innerText || els[j].textContent || '') + ' ' +
+                (els[j].getAttribute ? (els[j].getAttribute('aria-label') || '') : ''));
+              if (!hay2 || hay2.length > 40) continue;
+              for (var p2 = 0; p2 < pats.length; p2++) {
+                if (pats[p2].test(hay2)) {
+                  try { els[j].click(); out.clicked = true; out.label = hay2.slice(0, 40); } catch (e2) {}
                   break;
                 }
               }
@@ -2549,17 +3091,80 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
         (function () {
           try {
             function norm(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); }
+            // v2.18 실측(좌석 등급 모달 #seatModal): 라디오 input.ui-radio__input + label.ui-radio__label '일반석'/'프레스티지석'/'일등석',
+            //   저장 버튼은 button.ui-dialog__button-close "저장 및 닫기".
+            function kids(el) {
+              var c = (el && (el.children || el.childNodes)) || [];
+              var out = [];
+              for (var i = 0; i < c.length; i++) { var n = c[i]; if (!n) continue; if (n.nodeType && n.nodeType !== 1) continue; out.push(n); }
+              return out;
+            }
+            function deepAll(root, acc) {
+              acc = acc || [];
+              var c = kids(root);
+              for (var i = 0; i < c.length; i++) {
+                var el = c[i];
+                acc.push(el);
+                if (el.shadowRoot) deepAll(el.shadowRoot, acc);
+                deepAll(el, acc);
+              }
+              return acc;
+            }
+            function dqIn(root, sel) {
+              var all = deepAll(root, []);
+              var res = [];
+              for (var i = 0; i < all.length; i++) {
+                try { if (all[i].matches && all[i].matches(sel)) res.push(all[i]); } catch (e) {}
+              }
+              return res;
+            }
             var cabin = __CABIN__;
             var want = cabin === 'FIRST' ? /^(일등석|일등|First)(\s*클래스)?$/i
-              : (cabin === 'PRESTIGE' ? /^(프레스티지|비즈니스|Prestige|Business)(\s*클래스)?$/i
-              : /^(이코노미|일반석|Economy|모든\s*클래스)(\s*클래스)?$/i);
-            var out = { ok: true, step: 'pick_cabin', cabin: cabin, clicked: false, label: '' };
+              : (cabin === 'PRESTIGE' ? /^(프레스티지석?|비즈니스|Prestige|Business)(\s*클래스)?$/i
+              : /^(일반석|이코노미|Economy|모든\s*클래스)(\s*클래스)?$/i);
+            var out = { ok: true, step: 'pick_cabin', cabin: cabin, clicked: false, label: '', saved: false, via: '' };
+            var modal = null;
+            try { modal = document.querySelector('#seatModal'); } catch (e0) {}
+            if (!modal) { try { modal = document.querySelector('#bookingSeatModal'); } catch (e0b) {} }
+            if (modal) {
+              var labels = dqIn(modal, 'label.ui-radio__label, label');
+              for (var i = 0; i < labels.length; i++) {
+                var t = norm(labels[i].innerText || labels[i].textContent || '');
+                if (!t || t.length > 20) continue;
+                if (want.test(t)) {
+                  try { labels[i].click(); out.clicked = true; out.label = t; out.via = 'kds_seat_modal'; } catch (e) {}
+                  break;
+                }
+              }
+              if (!out.clicked) {
+                var radios = dqIn(modal, 'input[type="radio"]');
+                for (var r = 0; r < radios.length; r++) {
+                  var rv = String((radios[r].getAttribute && radios[r].getAttribute('value')) || '');
+                  if (/^(ECONOMY|PRESTIGE|FIRST)$/i.test(rv) && rv.toUpperCase() === cabin) {
+                    try { radios[r].click(); out.clicked = true; out.label = rv; out.via = 'kds_seat_radio'; } catch (e2) {}
+                    break;
+                  }
+                }
+              }
+              if (out.clicked) {
+                // 등급을 고른 뒤 '저장 및 닫기' 로 모달을 닫습니다.
+                var saveBtns = dqIn(modal, 'button');
+                for (var s = 0; s < saveBtns.length; s++) {
+                  var st = norm(saveBtns[s].innerText || saveBtns[s].textContent || '') + ' ' +
+                    norm(saveBtns[s].getAttribute ? (saveBtns[s].getAttribute('aria-label') || '') : '');
+                  if (/저장\s*및\s*닫기|저장|적용|선택\s*완료|확인|Apply|Save|Done/i.test(st) && st.length <= 30) {
+                    try { saveBtns[s].click(); out.saved = true; break; } catch (e3) {}
+                  }
+                }
+              }
+              return JSON.stringify(out);
+            }
             var els = document.querySelectorAll('button, a, [role="button"], [role="radio"], li, label');
-            for (var i = 0; i < els.length; i++) {
-              var t = norm(els[i].innerText || els[i].textContent || '');
-              if (!t || t.length > 20) continue;
-              if (want.test(t)) {
-                try { els[i].click(); out.clicked = true; out.label = t; } catch (e) {}
+            for (var k = 0; k < els.length; k++) {
+              var t2 = norm(els[k].innerText || els[k].textContent || '');
+              if (!t2 || t2.length > 20) continue;
+              if (want.test(t2)) {
+                try { els[k].click(); out.clicked = true; out.label = t2; } catch (e4) {}
                 break;
               }
             }
@@ -2573,14 +3178,49 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
         (function () {
           try {
             function norm(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); }
-            var out = { ok: true, step: 'confirm_modal', clicked: false };
-            var els = document.querySelectorAll('button, a, [role="button"]');
-            for (var i = 0; i < els.length; i++) {
-              var t = norm(els[i].innerText || els[i].textContent || '');
-              if (/^(확인|적용|선택\s*완료|선택|완료|OK|Apply|Done|Confirm)$/i.test(t)) {
-                try { els[i].click(); out.clicked = true; } catch (e) {}
-                break;
+            // v2.18: 달력 확인 등 모달 안의 확인 버튼. #quickCalendarModal 이 있으면 그 안만 봅니다
+            //   (다른 숨은 안내 팝업의 '확인'을 누르지 않게).
+            function kids(el) {
+              var c = (el && (el.children || el.childNodes)) || [];
+              var out = [];
+              for (var i = 0; i < c.length; i++) { var n = c[i]; if (!n) continue; if (n.nodeType && n.nodeType !== 1) continue; out.push(n); }
+              return out;
+            }
+            function deepAll(root, acc) {
+              acc = acc || [];
+              var c = kids(root);
+              for (var i = 0; i < c.length; i++) {
+                var el = c[i];
+                acc.push(el);
+                if (el.shadowRoot) deepAll(el.shadowRoot, acc);
+                deepAll(el, acc);
               }
+              return acc;
+            }
+            function dqIn(root, sel) {
+              var all = deepAll(root, []);
+              var res = [];
+              for (var i = 0; i < all.length; i++) {
+                try { if (all[i].matches && all[i].matches(sel)) res.push(all[i]); } catch (e) {}
+              }
+              return res;
+            }
+            var re = /^(확인|적용|선택\s*완료|선택|완료|OK|Apply|Done|Confirm)$/i;
+            var out = { ok: true, step: 'confirm_modal', clicked: false, label: '', via: '' };
+            var cal = null;
+            try { cal = document.querySelector('#quickCalendarModal'); } catch (e0) {}
+            if (cal) {
+              // 달력이 닫혀 있으면(-is-visible 없음) 숨은 확인 버튼을 누르지 않습니다.
+              var cdlg = cal.querySelector ? cal.querySelector('kds-dialog') : null;
+              if (cdlg && !/-is-visible/.test(String(cdlg.className || ''))) return JSON.stringify(out);
+            }
+            var pool = cal ? dqIn(cal, 'button, a, [role="button"]') : document.querySelectorAll('button, a, [role="button"]');
+            for (var i = 0; i < pool.length; i++) {
+              var t = norm(pool[i].innerText || pool[i].textContent || '');
+              if (!t && pool[i].getAttribute) t = norm(pool[i].getAttribute('aria-label') || '');
+              if (!re.test(t)) continue;
+              try { pool[i].click(); out.clicked = true; out.label = t; out.via = cal ? 'kds_calendar' : ''; } catch (e) {}
+              break;
             }
             return JSON.stringify(out);
           } catch (e) { return JSON.stringify({ ok: false, step: 'confirm_modal', clicked: false, error: String(e) }); }
@@ -2972,6 +3612,37 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
         (function () {
           try {
             if (document.readyState === 'loading') return 0;
+            function norm(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); }
+            function kids(el) {
+              var c = (el && (el.children || el.childNodes)) || [];
+              var out = [];
+              for (var i = 0; i < c.length; i++) { var n = c[i]; if (!n) continue; if (n.nodeType && n.nodeType !== 1) continue; out.push(n); }
+              return out;
+            }
+            function deepAll(root, acc) {
+              acc = acc || [];
+              var c = kids(root);
+              for (var i = 0; i < c.length; i++) {
+                var el = c[i];
+                acc.push(el);
+                if (el.shadowRoot) deepAll(el.shadowRoot, acc);
+                deepAll(el, acc);
+              }
+              return acc;
+            }
+            function dq(sel) {
+              var all = deepAll(document.body || document.documentElement || document);
+              var res = [];
+              for (var i = 0; i < all.length; i++) {
+                try { if (all[i].matches && all[i].matches(sel)) res.push(all[i]); } catch (e) {}
+              }
+              return res;
+            }
+            // v2.18 실측: 마일리지 카드(span.mileage-my__point)에 숫자가 그려졌는지 먼저 봅니다.
+            var pts = dq('.mileage-my__point');
+            for (var i = 0; i < pts.length; i++) {
+              if (/[0-9]/.test(norm(pts[i].innerText || pts[i].textContent || ''))) return 1;
+            }
             var body = String((document.body && (document.body.innerText || document.body.textContent)) || '');
             if (/보유\s*마일리지|사용\s*가능|Total\s*(Miles|Mileage)|Available\s*(Miles|Mileage)|마일리지\s*잔액/i.test(body)) return 1;
             return 0;
@@ -2985,38 +3656,128 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
           try {
             function norm(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); }
             function toInt(s) { var n = String(s == null ? '' : s).replace(/[^0-9]/g, ''); if (!n) return null; var v = parseInt(n, 10); return isNaN(v) ? null : v; }
+            function kids(el) {
+              var c = (el && (el.children || el.childNodes)) || [];
+              var out = [];
+              for (var i = 0; i < c.length; i++) { var n = c[i]; if (!n) continue; if (n.nodeType && n.nodeType !== 1) continue; out.push(n); }
+              return out;
+            }
+            function deepAll(root, acc) {
+              acc = acc || [];
+              var c = kids(root);
+              for (var i = 0; i < c.length; i++) {
+                var el = c[i];
+                acc.push(el);
+                if (el.shadowRoot) deepAll(el.shadowRoot, acc);
+                deepAll(el, acc);
+              }
+              return acc;
+            }
+            function dq(sel) {
+              var all = deepAll(document.body || document.documentElement || document);
+              var res = [];
+              for (var i = 0; i < all.length; i++) {
+                try { if (all[i].matches && all[i].matches(sel)) res.push(all[i]); } catch (e) {}
+              }
+              return res;
+            }
+            function vtext(el) {
+              var out = '';
+              var c = (el && el.childNodes) || [];
+              for (var i = 0; i < c.length; i++) {
+                var n = c[i];
+                if (!n) continue;
+                if (n.nodeType === 3) { out += String(n.textContent || ''); continue; }
+                if (n.nodeType && n.nodeType !== 1) continue;
+                var cls = ' ' + String(n.className || '') + ' ';
+                if (cls.indexOf(' _hidden ') >= 0) continue;
+                if (n.getAttribute && (n.getAttribute('aria-hidden') === 'true' || (n.hasAttribute && n.hasAttribute('hidden')))) continue;
+                out += ' ' + vtext(n);
+              }
+              return out;
+            }
             var bodyRaw = (document.body ? (document.body.innerText || document.body.textContent) : '');
             var body = norm(bodyRaw);
             var out = { ok: true, href: String(location.href || ''), title: String(document.title || ''),
-              total_mileage: null, available_mileage: null, tier: '', expiring: [], candidates: [], body_len: body.length };
-            function afterLabel(re) {
-              var m = body.match(re);
-              if (!m) return null;
-              var tail = body.slice(m.index + m[0].length, m.index + m[0].length + 40);
-              var n = tail.match(/([0-9]{1,3}(?:,[0-9]{3})+|[0-9]{3,9})/);
-              return n ? toInt(n[1]) : null;
+              total_mileage: null, available_mileage: null, tier: '', expiring: [], candidates: [], boxes: [],
+              available_source: '', body_len: body.length };
+            // v2.18 실측(my-mileage/overview): div.mileage-my__box 카드마다
+            //   div.mileage-my__key > span.mileage-my__tit '보유 마일리지' / '올해 만료 예정 마일리지'
+            //   div.mileage-my__value > span.mileage-my__point '4,511'
+            var boxEls = dq('.mileage-my__box');
+            for (var bi = 0; bi < boxEls.length; bi++) {
+              var bx = boxEls[bi];
+              var titEl = bx.querySelector ? bx.querySelector('.mileage-my__tit') : null;
+              var ptEl = bx.querySelector ? bx.querySelector('.mileage-my__point') : null;
+              var lab = norm(titEl ? vtext(titEl) : '');
+              if (!lab) lab = norm(vtext(bx)).slice(0, 40);
+              var valTxt = norm(ptEl ? vtext(ptEl) : '');
+              var num = toInt(valTxt);
+              out.boxes.push({ label: lab.slice(0, 40), value: num });
+              if (num === null) continue;
+              if (/보유\s*마일리지|총\s*마일리지|잔여\s*마일리지/.test(lab)) {
+                if (out.total_mileage === null) out.total_mileage = num;
+              } else if (/사용\s*가능|가용/.test(lab)) {
+                if (out.available_mileage === null) out.available_mileage = num;
+              } else if (/만료\s*예정|소멸\s*예정/.test(lab)) {
+                if (num > 0 && out.expiring.length < 10) out.expiring.push({ amount: num, date: '', text: lab });
+              }
             }
-            out.total_mileage = afterLabel(/(?:보유|총|적립)\s*마일리지|Total\s*(?:Miles|Mileage)|마일리지\s*잔액/i);
-            out.available_mileage = afterLabel(/(?:사용\s*가능|가용)\s*(?:마일리지|마일)|Available\s*(?:Miles|Mileage)/i);
+            if (out.total_mileage === null && out.available_mileage === null) {
+              // 폴백: 본문 글자 기반(구 페이지·다른 레이아웃)
+              function afterLabel(re) {
+                var m = body.match(re);
+                if (!m) return null;
+                var tail = body.slice(m.index + m[0].length, m.index + m[0].length + 40);
+                var n = tail.match(/([0-9]{1,3}(?:,[0-9]{3})+|[0-9]{3,9})/);
+                return n ? toInt(n[1]) : null;
+              }
+              out.total_mileage = afterLabel(/(?:보유|총|적립)\s*마일리지|Total\s*(?:Miles|Mileage)|마일리지\s*잔액/i);
+              out.available_mileage = afterLabel(/(?:사용\s*가능|가용)\s*(?:마일리지|마일)|Available\s*(?:Miles|Mileage)/i);
+              var candRe = /(?:보유|사용\s*가능|적립|소멸|누적)\s*(?:예정\s*)?(?:마일리지|마일)[^0-9]{0,12}([0-9]{1,3}(?:,[0-9]{3})+|[0-9]{3,9})/g;
+              var cm;
+              while ((cm = candRe.exec(body)) !== null && out.candidates.length < 10) {
+                var cv = toInt(cm[1]);
+                if (cv !== null && out.candidates.indexOf(cv) < 0) out.candidates.push(cv);
+              }
+              var lines = bodyRaw.split(/\n+/);
+              for (var li = 0; li < lines.length && out.expiring.length < 10; li++) {
+                var line = norm(lines[li]);
+                if (!line || line.length > 200) continue;
+                if (!/소멸|만료|expir/i.test(line)) continue;
+                var dm = line.match(/(20\d{2}[.\-\/]\d{1,2}[.\-\/]\d{1,2}|\d{4}년\s*\d{1,2}월\s*\d{1,2}일)/);
+                var am = line.match(/([0-9]{1,3}(?:,[0-9]{3})+|[0-9]{3,9})\s*(?:마일|Miles?|MILE)/i) || line.match(/([0-9]{1,3}(?:,[0-9]{3})+|[0-9]{3,9})/);
+                var amt = am ? toInt(am[1]) : null;
+                if (amt !== null) out.expiring.push({ amount: amt, date: dm ? dm[1] : '', text: line.slice(0, 120) });
+              }
+            }
             if (out.total_mileage === null && out.available_mileage !== null) out.total_mileage = out.available_mileage;
-            var tm = body.match(/(Million\s*Miler|Morning\s*Calm\s*Premium|Morning\s*Calm|Elite\s*Plus|Elite|프레스티지|일반\s*회원)/i);
-            if (tm) out.tier = norm(tm[1]);
-            var candRe = /(?:보유|사용\s*가능|적립|소멸|누적)\s*(?:예정\s*)?(?:마일리지|마일)[^0-9]{0,12}([0-9]{1,3}(?:,[0-9]{3})+|[0-9]{3,9})/g;
-            var cm;
-            while ((cm = candRe.exec(body)) !== null && out.candidates.length < 10) {
-              var cv = toInt(cm[1]);
-              if (cv !== null && out.candidates.indexOf(cv) < 0) out.candidates.push(cv);
+            if (out.available_mileage === null && out.total_mileage !== null) {
+              // 실측 페이지에는 '사용 가능' 항목이 따로 없습니다(보유 마일리지 하나). 보유를 사용 가능으로 안내합니다.
+              out.available_mileage = out.total_mileage;
+              out.available_source = 'inferred_from_total';
             }
-            // 소멸 예정: 줄 단위로 "소멸|만료" + 날짜 + 금액
-            var lines = bodyRaw.split(/\n+/);
-            for (var li = 0; li < lines.length && out.expiring.length < 10; li++) {
-              var line = norm(lines[li]);
-              if (!line || line.length > 200) continue;
-              if (!/소멸|만료|expir/i.test(line)) continue;
-              var dm = line.match(/(20\d{2}[.\-\/]\d{1,2}[.\-\/]\d{1,2}|\d{4}년\s*\d{1,2}월\s*\d{1,2}일)/);
-              var am = line.match(/([0-9]{1,3}(?:,[0-9]{3})+|[0-9]{3,9})\s*(?:마일|Miles?|MILE)/i) || line.match(/([0-9]{1,3}(?:,[0-9]{3})+|[0-9]{3,9})/);
-              var amt = am ? toInt(am[1]) : null;
-              if (amt !== null) out.expiring.push({ amount: amt, date: dm ? dm[1] : '', text: line.slice(0, 120) });
+            // 등급: 마이페이지 패널에 로드된 값(mygroup) 우선, 없으면 본문 표기
+            var groups = dq('.mygroup__group-info');
+            for (var gi = 0; gi < groups.length && !out.tier; gi++) {
+              var g = groups[gi];
+              var gcls = ' ' + String(g.className || '') + ' ';
+              if (gcls.indexOf(' -member ') < 0 || gcls.indexOf(' -loading ') >= 0) continue;
+              var seps = [];
+              try { seps = g.querySelectorAll('.mygroup__seperate'); } catch (e) {}
+              for (var si = 0; si < seps.length; si++) {
+                var sep = seps[si];
+                var labEl = sep.querySelector ? sep.querySelector('.mygroup__label') : null;
+                var valEl = sep.querySelector ? (sep.querySelector('.mygroup__bold') || sep.querySelector('.mygroup__value')) : null;
+                var lab2 = norm(labEl ? vtext(labEl) : '');
+                var val2 = norm(valEl ? vtext(valEl) : '');
+                if (/등급/.test(lab2) && val2) { out.tier = val2; break; }
+              }
+            }
+            if (!out.tier) {
+              var tm = body.match(/(?:회원\s*등급|등급|Tier|Membership)\s*[:：]?\s*(Million\s*Miler|Morning\s*Calm\s*Premium|Morning\s*Calm|Elite\s*Plus|Elite|프레스티지|일반\s*회원)/i) ||
+                       body.match(/(Million\s*Miler|Morning\s*Calm\s*Premium|Morning\s*Calm|Elite\s*Plus|Elite|프레스티지|일반\s*회원)/i);
+              if (tm) out.tier = norm(tm[1]);
             }
             return JSON.stringify(out);
           } catch (e) { return JSON.stringify({ ok: false, error: String(e), expiring: [], candidates: [] }); }
@@ -3408,11 +4169,61 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
         (function () {
           try {
             function norm(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); }
+            // v2.18: shadow DOM 안쪽의 실제 버튼까지 찾습니다. kds-button 의 shadow <button> 은 글자가 비어 있고
+            //   host(kds-button_1)의 글자가 "항공편 검색" 같은 버튼 이름을 갖습니다(hostText 로 읽음).
+            function kids(el) {
+              var c = (el && (el.children || el.childNodes)) || [];
+              var out = [];
+              for (var i = 0; i < c.length; i++) { var n = c[i]; if (!n) continue; if (n.nodeType && n.nodeType !== 1) continue; out.push(n); }
+              return out;
+            }
+            function deepAll(root, acc) {
+              acc = acc || [];
+              var c = kids(root);
+              for (var i = 0; i < c.length; i++) {
+                var el = c[i];
+                acc.push(el);
+                if (el.shadowRoot) deepAll(el.shadowRoot, acc);
+                deepAll(el, acc);
+              }
+              return acc;
+            }
+            function dqIn(root, sel) {
+              var all = deepAll(root, []);
+              var res = [];
+              for (var i = 0; i < all.length; i++) {
+                try { if (all[i].matches && all[i].matches(sel)) res.push(all[i]); } catch (e) {}
+              }
+              return res;
+            }
+            function vtext(el) {
+              var out = '';
+              var c = (el && el.childNodes) || [];
+              for (var i = 0; i < c.length; i++) {
+                var n = c[i];
+                if (!n) continue;
+                if (n.nodeType === 3) { out += String(n.textContent || ''); continue; }
+                if (n.nodeType && n.nodeType !== 1) continue;
+                var cls = ' ' + String(n.className || '') + ' ';
+                if (cls.indexOf(' _hidden ') >= 0) continue;
+                if (n.getAttribute && (n.getAttribute('aria-hidden') === 'true' || (n.hasAttribute && n.hasAttribute('hidden')))) continue;
+                out += ' ' + vtext(n);
+              }
+              return out;
+            }
+            function hostText(el) {
+              var r = null;
+              try { r = el.getRootNode ? el.getRootNode() : null; } catch (e) {}
+              var h = r && r.host ? r.host : null;
+              if (!h) return '';
+              try { return norm(h.innerText || h.textContent || ''); } catch (e2) {}
+              return '';
+            }
             var want = __WANT__;
             var avoid = __AVOID__;
             var out = { ok: true, clicked: false, label: '', tag: '', href: '', tried: 0, visible_candidates: [] };
             var els = [];
-            try { els = document.querySelectorAll('button, a, [role="button"], input[type="button"], input[type="submit"], span, div'); } catch (e) {}
+            try { els = dqIn(document.body || document.documentElement || document, 'button, a, [role="button"], input[type="button"], input[type="submit"], span, div, kds-button_1, kc-button'); } catch (e) {}
             function vis(el) {
               try {
                 var r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
@@ -3433,7 +4244,9 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
             for (var k = 0; k < lim; k++) {
               var el = els[k];
               var tag = String(el.tagName || '').toUpperCase();
-              var t = norm(el.innerText || el.textContent || '');
+              var t = norm(vtext(el));
+              if (!t) { try { t = norm(el.innerText || el.textContent || ''); } catch (e0) {} }
+              if (!t) t = hostText(el);
               if (!t && tag === 'INPUT') t = norm(el.getAttribute ? (el.getAttribute('value') || '') : '');
               if (!t || t.length > 40) continue;
               if (!vis(el)) continue;
@@ -3443,6 +4256,7 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
               if (!hit) continue;
               var score = 0;
               if (tag === 'BUTTON' || tag === 'A' || tag === 'INPUT') score += 30;
+              if (tag === 'KDS-BUTTON_1' || tag === 'KC-BUTTON') score += 20;
               if (tag === 'SPAN' || tag === 'DIV') score -= 5;
               try { if (el.querySelectorAll && el.querySelectorAll('button, a').length > 0) score -= 20; } catch (e4) {}
               if (t.length <= 12) score += 5;
@@ -3462,11 +4276,275 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
         })()
     """.trimIndent()
 
+    private val KAL_MYGROUP_JS = """
+        (function () {
+          try {
+            function norm(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); }
+            function kids(el) {
+              var c = (el && (el.children || el.childNodes)) || [];
+              var out = [];
+              for (var i = 0; i < c.length; i++) { var n = c[i]; if (!n) continue; if (n.nodeType && n.nodeType !== 1) continue; out.push(n); }
+              return out;
+            }
+            function deepAll(root, acc) {
+              acc = acc || [];
+              var c = kids(root);
+              for (var i = 0; i < c.length; i++) {
+                var el = c[i];
+                acc.push(el);
+                if (el.shadowRoot) deepAll(el.shadowRoot, acc);
+                deepAll(el, acc);
+              }
+              return acc;
+            }
+            function dq(sel) {
+              var all = deepAll(document.body || document.documentElement || document);
+              var res = [];
+              for (var i = 0; i < all.length; i++) {
+                try { if (all[i].matches && all[i].matches(sel)) res.push(all[i]); } catch (e) {}
+              }
+              return res;
+            }
+            function vtext(el) {
+              var out = '';
+              var c = (el && el.childNodes) || [];
+              for (var i = 0; i < c.length; i++) {
+                var n = c[i];
+                if (!n) continue;
+                if (n.nodeType === 3) { out += String(n.textContent || ''); continue; }
+                if (n.nodeType && n.nodeType !== 1) continue;
+                var cls = ' ' + String(n.className || '') + ' ';
+                if (cls.indexOf(' _hidden ') >= 0) continue;
+                if (n.getAttribute && (n.getAttribute('aria-hidden') === 'true' || (n.hasAttribute && n.hasAttribute('hidden')))) continue;
+                out += ' ' + vtext(n);
+              }
+              return out;
+            }
+            var out = { ok: true, step: 'mygroup', ready: false, loading: false,
+              member_name: '', skypass_no: '', tier: '', found: 0 };
+            // v2.18 실측: 마이페이지 패널(mygroup) — shadow DOM 안쪽에 있습니다.
+            var groups = dq('.mygroup__group-info');
+            out.found = groups.length;
+            for (var gi = 0; gi < groups.length; gi++) {
+              var g = groups[gi];
+              var gcls = ' ' + String(g.className || '') + ' ';
+              if (gcls.indexOf(' -member ') < 0) continue;
+              if (gcls.indexOf(' -loading ') >= 0) { out.loading = true; continue; }
+              var seps = [];
+              try { seps = g.querySelectorAll('.mygroup__seperate'); } catch (e) {}
+              for (var si = 0; si < seps.length; si++) {
+                var sep = seps[si];
+                var labEl = sep.querySelector ? sep.querySelector('.mygroup__label') : null;
+                var valEl = sep.querySelector ? (sep.querySelector('.mygroup__bold') || sep.querySelector('.mygroup__value')) : null;
+                var lab = norm(labEl ? vtext(labEl) : '');
+                var val = norm(valEl ? vtext(valEl) : '');
+                if (!val) continue;
+                if (/등급/.test(lab) && !out.tier) out.tier = val;
+                if (/회원\s*번호|회원번호|스카이패스|SKYPASS|Member/i.test(lab) && !out.skypass_no) out.skypass_no = val;
+              }
+            }
+            var nameL = dq('.mygroup__name-link');
+            for (var ni = 0; ni < nameL.length; ni++) {
+              var nt = norm(vtext(nameL[ni]));
+              if (nt && nt.length <= 24 && !/로그인|로그아웃|마이페이지/.test(nt)) { out.member_name = nt; break; }
+            }
+            if (!out.member_name) {
+              var nameBox = dq('.mygroup__name');
+              for (var nb = 0; nb < nameBox.length; nb++) {
+                var nt2 = norm(vtext(nameBox[nb]));
+                if (nt2 && nt2.length <= 24 && !/로그인|로그아웃|마이페이지/.test(nt2)) { out.member_name = nt2; break; }
+              }
+            }
+            out.ready = !!(out.member_name || out.skypass_no || out.tier);
+            return JSON.stringify(out);
+          } catch (e) { return JSON.stringify({ ok: false, step: 'mygroup', ready: false, error: String(e) }); }
+        })()
+    """.trimIndent()
+
+    private val KAL_OPEN_MY_JS = """
+        (function () {
+          try {
+            // v2.18 실측: 마이페이지 패널 버튼은 kc-my-panel → kc-button.my-btn → shadow 안
+            //   button#my-panel-btn.ux-button[aria-expanded][aria-controls="my-panel"][aria-label="마이페이지, "]
+            function kids(el) {
+              var c = (el && (el.children || el.childNodes)) || [];
+              var out = [];
+              for (var i = 0; i < c.length; i++) { var n = c[i]; if (!n) continue; if (n.nodeType && n.nodeType !== 1) continue; out.push(n); }
+              return out;
+            }
+            function deepAll(root, acc) {
+              acc = acc || [];
+              var c = kids(root);
+              for (var i = 0; i < c.length; i++) {
+                var el = c[i];
+                acc.push(el);
+                if (el.shadowRoot) deepAll(el.shadowRoot, acc);
+                deepAll(el, acc);
+              }
+              return acc;
+            }
+            function dq(sel) {
+              var all = deepAll(document.body || document.documentElement || document);
+              var res = [];
+              for (var i = 0; i < all.length; i++) {
+                try { if (all[i].matches && all[i].matches(sel)) res.push(all[i]); } catch (e) {}
+              }
+              return res;
+            }
+            var mode = __MODE__;
+            var out = { ok: true, step: 'my_panel', mode: mode, found: false, clicked: false, expanded: null, label: '' };
+            var cands = dq('#my-panel-btn');
+            if (!cands.length) cands = dq('#my-panel-btn, [aria-controls="my-panel"]');
+            if (!cands.length) {
+              var all = dq('button, [role="button"], kc-button');
+              for (var i = 0; i < all.length; i++) {
+                var aria = String((all[i].getAttribute && all[i].getAttribute('aria-label')) || '');
+                if (/^마이페이지/.test(aria) || /^My\s*page|My\s*Page/i.test(aria)) { cands.push(all[i]); break; }
+              }
+            }
+            var btn = cands.length ? cands[0] : null;
+            out.found = !!btn;
+            if (!btn) return JSON.stringify(out);
+            var exp = (btn.getAttribute && btn.getAttribute('aria-expanded') !== null) ? String(btn.getAttribute('aria-expanded')) : '';
+            out.expanded = exp;
+            out.label = String((btn.getAttribute && btn.getAttribute('aria-label')) || '').slice(0, 30);
+            var shouldClick = (mode === 'close') ? (exp === 'true') : (exp !== 'true');
+            if (shouldClick) { try { btn.click(); out.clicked = true; } catch (e) {} }
+            return JSON.stringify(out);
+          } catch (e) { return JSON.stringify({ ok: false, step: 'my_panel', clicked: false, error: String(e) }); }
+        })()
+    """.trimIndent()
+
+    private val KAL_PICK_PASSENGER_JS = """
+        (function () {
+          try {
+            function norm(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); }
+            // v2.18 실측(탑승객 모달 #passengerModal): kds-spin-button(shadow) → button.ui-spin-button__button
+            //   글자/aria "성인 탑승자 한 명 늘리기" · "성인 탑승자 한 명 줄이기", 값 input.ui-spin-button__value (성인·소아·유아 순)
+            //   닫기는 button.ui-dialog__button-close "저장 및 닫기"
+            function kids(el) {
+              var c = (el && (el.children || el.childNodes)) || [];
+              var out = [];
+              for (var i = 0; i < c.length; i++) { var n = c[i]; if (!n) continue; if (n.nodeType && n.nodeType !== 1) continue; out.push(n); }
+              return out;
+            }
+            function deepAll(root, acc) {
+              acc = acc || [];
+              var c = kids(root);
+              for (var i = 0; i < c.length; i++) {
+                var el = c[i];
+                acc.push(el);
+                if (el.shadowRoot) deepAll(el.shadowRoot, acc);
+                deepAll(el, acc);
+              }
+              return acc;
+            }
+            function dqIn(root, sel) {
+              var all = deepAll(root, []);
+              var res = [];
+              for (var i = 0; i < all.length; i++) {
+                try { if (all[i].matches && all[i].matches(sel)) res.push(all[i]); } catch (e) {}
+              }
+              return res;
+            }
+            var want = [__ADULTS__, __CHILDREN__, __INFANTS__];
+            var names = ['성인', '소아', '유아'];
+            var out = { ok: true, step: 'passenger', clicked: false, saved: false, before: [], after: [], via: '' };
+            var modal = null;
+            try { modal = document.querySelector('#passengerModal'); } catch (e0) {}
+            if (!modal) return JSON.stringify(out);
+            var btns = dqIn(modal, 'button');
+            var inputs = dqIn(modal, 'input.ui-spin-button__value');
+            for (var i = 0; i < inputs.length && i < 3; i++) out.before.push(parseInt(String(inputs[i].value || '0'), 10) || 0);
+            for (var t = 0; t < 3; t++) {
+              var cur = out.before.length > t ? out.before[t] : 0;
+              var diff = (want[t] || 0) - cur;
+              if (!diff) continue;
+              var label = names[t] + ' 탑승자 한 명 ' + (diff > 0 ? '늘리기' : '줄이기');
+              for (var step = 0; step < Math.abs(diff); step++) {
+                for (var b = 0; b < btns.length; b++) {
+                  var t2 = norm(btns[b].innerText || btns[b].textContent || '') + ' ' +
+                    norm(btns[b].getAttribute ? (btns[b].getAttribute('aria-label') || '') : '');
+                  if (t2.indexOf(label) >= 0 && !btns[b].disabled) {
+                    try { btns[b].click(); out.clicked = true; } catch (e) {}
+                    break;
+                  }
+                }
+              }
+            }
+            var afterIn = dqIn(modal, 'input.ui-spin-button__value');
+            for (var k = 0; k < afterIn.length && k < 3; k++) out.after.push(parseInt(String(afterIn[k].value || '0'), 10) || 0);
+            for (var s = 0; s < btns.length; s++) {
+              var st = norm(btns[s].innerText || btns[s].textContent || '') + ' ' +
+                norm(btns[s].getAttribute ? (btns[s].getAttribute('aria-label') || '') : '');
+              if (/저장\s*및\s*닫기|적용|확인/i.test(st) && st.length <= 30) {
+                try { btns[s].click(); out.saved = true; out.via = 'kds_passenger'; } catch (e2) {}
+                break;
+              }
+            }
+            return JSON.stringify(out);
+          } catch (e) { return JSON.stringify({ ok: false, step: 'passenger', clicked: false, error: String(e) }); }
+        })()
+    """.trimIndent()
+
     /** 실기기 튜닝용 안전 스냅샷: 민감 입력칸 value 는 항상 ***. __SELECTOR__ 비우면 일반 요약, 있으면 그 요소들 상세 */
     private val KAL_DOM_SNAPSHOT_JS = """
         (function () {
           try {
             function norm(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); }
+            // v2.18: 대한항공은 웹컴포넌트 shadow DOM 안에 실제 버튼·입력이 있습니다.
+            //   스냅샷도 shadow 경계를 깊게 훑어 text·buttons·inputs·fields 에 담습니다(값은 그대로 마스킹).
+            function kids(el) {
+              var c = (el && (el.children || el.childNodes)) || [];
+              var out = [];
+              for (var i = 0; i < c.length; i++) { var n = c[i]; if (!n) continue; if (n.nodeType && n.nodeType !== 1) continue; out.push(n); }
+              return out;
+            }
+            function deepAll(root, acc) {
+              acc = acc || [];
+              var c = kids(root);
+              for (var i = 0; i < c.length; i++) {
+                var el = c[i];
+                acc.push(el);
+                if (el.shadowRoot) deepAll(el.shadowRoot, acc);
+                deepAll(el, acc);
+              }
+              return acc;
+            }
+            function dqIn(root, sel) {
+              var all = deepAll(root, []);
+              var res = [];
+              for (var i = 0; i < all.length; i++) {
+                try { if (all[i].matches && all[i].matches(sel)) res.push(all[i]); } catch (e) {}
+              }
+              return res;
+            }
+            function hostText(el) {
+              var r = null;
+              try { r = el.getRootNode ? el.getRootNode() : null; } catch (e) {}
+              var h = r && r.host ? r.host : null;
+              if (!h) return '';
+              try { return norm(h.innerText || h.textContent || ''); } catch (e2) {}
+              return '';
+            }
+            function deepText() {
+              var parts = [];
+              function rec(root) {
+                var c = (root && root.childNodes) || [];
+                for (var i = 0; i < c.length; i++) {
+                  var n = c[i];
+                  if (!n) continue;
+                  if (n.nodeType === 3) { parts.push(String(n.textContent || '')); continue; }
+                  if (n.nodeType && n.nodeType !== 1) continue;
+                  var tg = String(n.tagName || '').toUpperCase();
+                  if (tg === 'SCRIPT' || tg === 'STYLE' || tg === 'NOSCRIPT') continue;
+                  if (n.shadowRoot) rec(n.shadowRoot);
+                  rec(n);
+                }
+              }
+              try { rec(document.body || document.documentElement || document); } catch (e) {}
+              return norm(parts.join(' '));
+            }
             function maskValue(el) {
               try {
                 var type = String((el.getAttribute && el.getAttribute('type')) || '').toLowerCase();
@@ -3486,10 +4564,12 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
             var selector = __SELECTOR__;
             var out = { ok: true, url: String(location.href || ''), title: String(document.title || ''),
               ready_state: String(document.readyState || ''), body_text_len: 0, text: '',
-              headings: [], buttons: [], links: [], inputs: [], selects: [], checkboxes: [], iframes: [], fields: [] };
+              headings: [], buttons: [], links: [], inputs: [], selects: [], checkboxes: [], iframes: [], fields: [], deep: true };
             var bodyRaw = (document.body ? (document.body.innerText || document.body.textContent) : '');
-            out.body_text_len = bodyRaw.length;
-            out.text = norm(bodyRaw).slice(0, limit);
+            var dtext = deepText();
+            if (!dtext) dtext = norm(bodyRaw);
+            out.body_text_len = Math.max(bodyRaw.length, dtext.length);
+            out.text = dtext.slice(0, limit);
             function vis(el) {
               try {
                 var r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
@@ -3506,12 +4586,13 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
               if (ht) out.headings.push(ht.slice(0, 60));
             }
             var bs = [];
-            try { bs = document.querySelectorAll('button, a, [role="button"], input[type="button"], input[type="submit"]'); } catch (e2) {}
+            try { bs = dqIn(document.body || document.documentElement || document, 'button, a, [role="button"], input[type="button"], input[type="submit"], kds-button_1, kc-button'); } catch (e2) {}
             for (var b = 0; b < bs.length; b++) {
               var bel = bs[b];
               if (!vis(bel)) continue;
               var bt = norm(bel.innerText || bel.textContent || '');
               if (!bt && bel.getAttribute) bt = norm(bel.getAttribute('value') || bel.getAttribute('aria-label') || '');
+              if (!bt) bt = hostText(bel);
               if (!bt) continue;
               var item = { tag: String(bel.tagName || ''), text: bt.slice(0, 40),
                 cls: String((bel.className || '')).slice(0, 48),
@@ -3521,7 +4602,7 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
               } else if (out.buttons.length < 40) out.buttons.push(item);
             }
             var ins = [];
-            try { ins = document.querySelectorAll('input'); } catch (e3) {}
+            try { ins = dqIn(document.body || document.documentElement || document, 'input'); } catch (e3) {}
             for (var i = 0; i < ins.length && out.inputs.length < 40; i++) {
               var el = ins[i];
               out.inputs.push({
@@ -3537,7 +4618,7 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
               });
             }
             var sels = [];
-            try { sels = document.querySelectorAll('select'); } catch (e4) {}
+            try { sels = dqIn(document.body || document.documentElement || document, 'select'); } catch (e4) {}
             for (var s = 0; s < sels.length && out.selects.length < 20; s++) {
               var se = sels[s];
               var opts = [];
@@ -3549,7 +4630,7 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
                 id: String((se.getAttribute && se.getAttribute('id')) || '').slice(0, 40), options: opts });
             }
             var cbs = [];
-            try { cbs = document.querySelectorAll('input[type="checkbox"]'); } catch (e6) {}
+            try { cbs = dqIn(document.body || document.documentElement || document, 'input[type="checkbox"]'); } catch (e6) {}
             for (var c = 0; c < cbs.length && out.checkboxes.length < 20; c++) {
               var cb = cbs[c];
               out.checkboxes.push({
@@ -3565,7 +4646,7 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
             }
             if (selector) {
               try {
-                var found = document.querySelectorAll(selector);
+                var found = dqIn(document.body || document.documentElement || document, selector);
                 for (var q = 0; q < found.length && out.fields.length < 30; q++) {
                   var fe = found[q];
                   out.fields.push({ tag: String(fe.tagName || ''),

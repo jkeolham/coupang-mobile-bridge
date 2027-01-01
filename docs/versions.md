@@ -3,6 +3,34 @@
 v1.3~v2.12 의 자세한 변경·빌드 기록은 `README.md` 의 각 버전 절과 「변경 이력」 표,
 `android-app/BUILD-NOTES.md` 에 있습니다. 이 문서는 새 버전부터 따로 모읍니다.
 
+## v2.18 (2027-01-01) — 대한항공 실측 shadow DOM 파싱·검색 폼 정상 동작
+
+**버전**: `versionName` `"2.18"`, `versionCode` 27 (v2.17 의 26 → 27)
+
+### 변경
+
+- `KoreanAirWebEngine.kt` 의 대한항공 JS 전반을 **shadow DOM 깊은 탐색**(deepAll/dq/vtext)으로 보강.
+  실측: 대한항공은 Stencil 웹컴포넌트(`kds-*`·`ke-*`)를 쓰고 실제 버튼·입력이 shadow 안에 있습니다.
+- `kal_status`: shadow 헤더의 로그아웃/로그인 버튼 판정 유지, 마이페이지 패널 `.mygroup__*` 에서
+  회원명(`a.mygroup__name-link`)·회원 번호(`.mygroup__value`, 보조문구 `_hidden` 제외)·등급(`strong.mygroup__bold`) 파싱.
+- `KAL_OPEN_MY_JS`·`KAL_MYGROUP_JS`·`readMyPanel()`: 로그인 상태에서 `button#my-panel-btn`(shadow)을 눌러
+  패널을 열고 `-loading` 해제 대기(최대 7초) 후 값을 읽고 다시 닫습니다.
+- `kal_mileage`: `.mileage-my__box` 카드(`.mileage-my__tit` + `.mileage-my__point`) 파싱, SPA 대기 8초 → 25초,
+  '사용 가능' 항목이 없으면 보유값으로 안내(`available_source=inferred_from_total`), 등급은 패널에서 보탬.
+- `kal_search`: `kds-fromto`/`kds-dateinput`/`kds-class`/`kds-passenger` shadow 버튼 열기, `#airportModal`
+  shadow combobox 입력·`role=option` 선택, `#quickCalendarModal` 두 달 블록에서 날짜 셀 선택(2달씩 이동 "다음 2달"/"지난 2달"),
+  `#seatModal` 라디오 라벨+저장 및 닫기, `KAL_PICK_PASSENGER_JS`(탑승객 스핀 버튼), `kds-button` shadow 제출 버튼.
+  모두 실측 DOM 우선 + 구형 DOM 폴백.
+- `KAL_DOM_SNAPSHOT_JS`: shadow 안 버튼·입력·글자까지 포함하는 깊은 스냅샷.
+- `js-tests/mockdom.js`: 선언적 shadow DOM(`<template shadowrootmode="open">`), `matches`, 하이픈 태그 선택자, shadow host innerText 지원.
+
+### 검증
+
+- 대한항공 **307 / 0** ([K17] 실측 shadow DOM 회귀 추가) · 쿠팡 **555 / 0** · 네이버 **206 / 0** · Apps Script **39/39**
+- debug APK `/workspace/downloads/coupang-bridge-v2.18-debug.apk` (2,982,697B, md5 `313a115ab16ebe7057ef4cc4bbd82005`,
+  sha256 `6acff089d8e9eda9f787a0c31d9fe7e91dd41ed686754361e2d920f389f8af71`), `versionCode='27' versionName='2.18'`,
+  zipalign OK, apksigner Verifies(v2), 인증서 SHA-256 `2d325673…3fa2`(v2.16·v2.17 동일), 비밀값 스캔 0건.
+
 ## v2.14 (2026-12-23) — 슬림 상단 바·설정/로그 접기·스크롤
 
 **버전**: `versionName` `"2.14"`, `versionCode` 23 (v2.13 의 22 → 23)
