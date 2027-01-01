@@ -875,6 +875,67 @@ def test_v217_fail_followup():
     check('KAL 게이트 공유', 'SHARED_GATE' in kt, None)
 
 
+def test_v217_kal_status_fallback_coupling():
+    print('[K16] v2.17 보완 2: kal-status 폴백 경로 오탐 결합 테스트')
+    # Kotlin status() 의 병합 규칙을 그대로 재현: KAL_STATUS_JS 판정 우선,
+    # 근거(evidence)가 비어 있을 때만 KAL_PAGE_STATE_JS 폴백, logout_text 힌트 제외.
+    def merged(html, url='https://www.koreanair.com/'):
+        ctx = make_ctx(html, url)
+        info = run(ctx, js_from_kal('KAL_STATUS_JS'))
+        state = run(ctx, js_from_kal('KAL_PAGE_STATE_JS'))
+        logged = info.get('logged_in')
+        evidence = info.get('login_evidence') or ''
+        if logged is None and not evidence and state.get('logged_in') is not None \
+                and state.get('login_hint') != 'logout_text':
+            logged = state.get('logged_in')
+        if '/login' in url:
+            logged = False
+        return info, state, logged
+
+    # 1) 본문 '로그아웃' 글자만: 폴백이 true 로 뒤집으면 안 됨
+    info, state, logged = merged('<html><body><div>로그아웃 안내</div></body></html>')
+    check('결합: 본문 로그아웃 글자만이면 page_state logged_in null',
+          state.get('logged_in') is None, state)
+    check('결합: 본문 로그아웃 글자만이면 병합 결과 null', logged is None, (info, state))
+    # 2) 로그인·로그아웃 버튼 동시 표시: status null(conflicting)을 폴백이 뒤집으면 안 됨
+    info, state, logged = merged(
+        '<html><body><header class="gnb"><a>로그인</a><a>로그아웃</a></header></body></html>')
+    check('결합: 동시 표시면 status null·conflicting 근거',
+          info.get('logged_in') is None
+          and info.get('login_evidence') == 'conflicting_login_logout_buttons', info)
+    check('결합: 동시 표시면 병합 결과 null (폴백 오탐 없음)', logged is None, (info, state))
+    # 3) 헤더 로그인 버튼 + 본문 로그아웃 안내: false 유지
+    info, state, logged = merged(
+        '<html><body><header class="gnb"><a>로그인</a></header>'
+        '<div>대한항공 로그아웃 안내</div></body></html>')
+    check('결합: 헤더 로그인+본문 로그아웃이면 병합 false', logged is False, (info, state))
+    # 4) 숨은 로그아웃 버튼 + 헤더 로그인: false 유지
+    info, state, logged = merged(
+        '<html><body><header class="gnb"><a>로그인</a></header>'
+        '<a style="display:none">로그아웃</a></body></html>')
+    check('결합: 숨은 로그아웃+헤더 로그인이면 병합 false', logged is False, (info, state))
+    # 5) 보이는 로그아웃 버튼만: true 유지 (정상 로그인 판정 회귀 없음)
+    info, state, logged = merged(
+        '<html><body><header><a href="/logout">로그아웃</a></header></body></html>')
+    check('결합: 보이는 로그아웃 버튼이면 병합 true', logged is True, (info, state))
+    # 6) 세션 만료 문구: 양쪽 모두 false
+    info, state, logged = merged(
+        '<html><body><div>세션이 만료되었습니다. 다시 로그인해 주세요.</div></body></html>')
+    check('결합: 세션 만료면 병합 false', logged is False, (info, state))
+    # 7) 로그인 페이지: false
+    info, state, logged = merged(
+        '<html><body><h1>로그인</h1><button>로그인</button></body></html>',
+        'https://www.koreanair.com/login')
+    check('결합: 로그인 페이지면 병합 false', logged is False, (info, state))
+    kt = read(KAL_KT)
+    check('Kotlin: 폴백 logout_text 힌트 제외 가드',
+          'state.optString("login_hint") != "logout_text"' in kt, None)
+    check('Kotlin: 근거 있을 때 폴백으로 뒤집지 않음',
+          'evidence.isBlank() &&' in kt, None)
+    check('JS: page_state 본문 로그아웃 true 판정 제거',
+          "login_hint = 'logout_text'" not in kt, None)
+
+
 def main():
     for fn in [
         test_status_logged_in,
@@ -892,6 +953,7 @@ def main():
         test_v216_search_modal,
         test_v217_session_relogin_dom,
         test_v217_fail_followup,
+        test_v217_kal_status_fallback_coupling,
     ]:
         try:
             fn()

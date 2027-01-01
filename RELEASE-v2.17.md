@@ -32,3 +32,13 @@
   URL을 다시 열어 원래 작업을 이어갑니다.
 - login_required_manual 반환: 자동 재로그인으로 풀리지 않으면
   stage/status `login_required_manual`와 자동 시도 여부·사유를 함께 돌려줍니다.
+
+### 유리 FAIL 보완 2 (2027-01-01)
+
+- kal-status 폴백 경로 오탐 수정: 페이지 상태 폴백(KAL_PAGE_STATE_JS)이 본문
+  '로그아웃' 글자만으로 로그인됨(true)을 내던 경로를 제거하고, status() 병합도
+  KAL_STATUS_JS가 근거를 갖고 미확인(null)으로 둔 경우 폴백으로 뒤집지 않게
+  했습니다. logout_text 힌트는 로그인 근거로 쓰지 않습니다.
+- 결합 테스트 K16 추가: KAL_STATUS_JS와 KAL_PAGE_STATE_JS를 같은 DOM에서 함께
+  실행해 병합 결과를 검증합니다(본문 글자만·동시 표시·숨은 버튼·정상 로그아웃·
+  세션 만료·로그인 페이지). 대한항공 테스트 269건 통과.

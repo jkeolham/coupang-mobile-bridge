@@ -192,12 +192,18 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
                 val loginUrl = isLoginUrl(href)
 
                 var logged: Boolean? = null
+                var evidence = info.optString("login_evidence")
                 if (info.has("logged_in") && !info.isNull("logged_in")) {
                     logged = info.optBoolean("logged_in")
-                } else if (state.has("logged_in") && !state.isNull("logged_in")) {
+                } else if (evidence.isBlank() &&
+                    state.has("logged_in") && !state.isNull("logged_in") &&
+                    state.optString("login_hint") != "logout_text") {
+                    // v2.17 보완 2(kal-status 폴백 오탐): KAL_STATUS_JS 가 근거를 갖고
+                    // 미확인(null)으로 둔 경우(예: conflicting_login_logout_buttons)에는
+                    // 페이지 상태 폴백으로 뒤집지 않습니다. 폴백은 근거가 전혀 없을 때만,
+                    // 그리고 본문 글자 기반 logout_text 힌트는 로그인 근거로 쓰지 않습니다.
                     logged = state.optBoolean("logged_in")
                 }
-                var evidence = info.optString("login_evidence")
                 if (evidence.isBlank()) evidence = state.optString("login_hint")
                 if (loginUrl) {
                     logged = false
@@ -1944,8 +1950,11 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
               is_reservation: path.indexOf('reservation') >= 0 || path.indexOf('my-trip') >= 0 || /예약\s*(내역|조회|목록)/.test(head),
               is_mileage: path.indexOf('my-mileage') >= 0 || path.indexOf('mileage') >= 0,
               logged_in: null, login_hint: '' };
+            // v2.17 보완 2(kal-status 폴백 오탐): 본문 어딘가의 '로그아웃' 글자만으로
+            // 로그인됨(true)으로 판정하지 않습니다. 이 폴백이 KAL_STATUS_JS 의
+            // 미확인(null, 예: 로그인·로그아웃 동시 표시)을 true 로 뒤집던 경로입니다.
+            // 로그인됨 판정은 보이는 로그아웃 버튼 같은 명시 근거(KAL_STATUS_JS)만 씁니다.
             if (/세션이\s*만료|로그인이\s*필요합니다|다시\s*로그인/.test(body)) { out.logged_in = false; out.login_hint = 'session_expired_text'; }
-            else if (/로그아웃|Log\s*out|Sign\s*out/i.test(body)) { out.logged_in = true; out.login_hint = 'logout_text'; }
             else if (out.is_login) { out.logged_in = false; out.login_hint = 'login_page'; }
             return JSON.stringify(out);
           } catch (e) { return JSON.stringify({ ok: false, error: String(e) }); }
