@@ -139,7 +139,7 @@
 
   // ---- 선택자 엔진 ----
   function parseCompound(s) {
-    var m = s.match(/^([a-zA-Z0-9*][a-zA-Z0-9-]*)/);
+    var m = s.match(/^([a-zA-Z0-9*][a-zA-Z0-9_-]*)/); // v2.19: kds-fromto_1 같은 밑줄 태그
     var c = { tag: m ? m[1].toUpperCase() : '*', id: null, classes: [], attrs: [] };
     var rest = m ? s.slice(m[0].length) : s;
     var re = /([.#][\w\-]+)|(\[[^\]]+\])/g;

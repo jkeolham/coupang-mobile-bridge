@@ -669,8 +669,8 @@ def test_sources():
     check('Code.gs: kal 요약(needs_confirm·ticketed)', "kind === 'kal_issue'" in gs and 'ticketed: !!r.ticketed' in gs)
 
     gradle = read(GRADLE)
-    check('versionName 2.18', 'versionName = "2.18"' in gradle, None)
-    check('versionCode 27', 'versionCode = 27' in gradle, None)
+    check('versionName 2.19', 'versionName = "2.19"' in gradle, None)
+    check('versionCode 28', 'versionCode = 28' in gradle, None)
 
     client = read(CLIENT)
     for cmd in ('kal-status', 'kal-search', 'kal-mileage', 'kal-reservations',
@@ -844,7 +844,7 @@ def test_v217_session_relogin_dom():
     main_act = read(MAINACT)
     check('앱 화면 자격증명 입력·삭제', 'KalCredentialStore.save' in main_act and 'KalCredentialStore.clear' in main_act, None)
     gradle = read(GRADLE)
-    check('버전 2.18/27', 'versionCode = 27' in gradle and 'versionName = "2.18"' in gradle, None)
+    check('버전 2.19/28', 'versionCode = 28' in gradle and 'versionName = "2.19"' in gradle, None)
 
 
 def test_v217_fail_followup():
@@ -1183,6 +1183,158 @@ def test_v218_real_shadow_dom():
     check('JS: 좌석등급 모달 라디오 라벨은 검색폼 직접 클릭에서 제외', "ctag === 'BUTTON'" in kt, None)
 
 
+
+def test_v219_mobile_layout():
+    print('[K18] v2.19: 모바일 레이아웃(헤더 없음·booking-gate 필드 행·12달 달력·마일리지 화면 로그인 확인)')
+    # ---- (1) 모바일 홈: kc-global-header 의 shadow 가 비어 있고 로그인/로그아웃 표시·마이페이지 패널이 없음 ----
+    mob_home = """<html><head><title>항공권 예약 및 여행 정보 | 대한항공</title></head><body>
+    <ke-basic-layout>
+      <ke-header-pres><kc-global-header></kc-global-header></ke-header-pres>
+      <div class="container -main"><div class="ui-quickbooking">
+        <button class="ui-quickbooking__inner-press" id="tabNormalTrip">예매</button>
+        <button class="ui-quickbooking__inner-press" id="tabBonusTrip">마일리지 예매</button>
+        <input type="radio" id="chip-1" name="chip-name" value="RT">
+        <input type="radio" id="chip-2" name="chip-name" value="OW">
+      </div></div>
+      <kds-navigation-bar-item class="ang-navigation-bar-item hydrated">항공권 예매</kds-navigation-bar-item>
+      <div class="booking-gate__tool-basic -date">가는 날</div>
+      <div class="_mo-hidden">PC 전용</div>
+    </ke-basic-layout></body></html>"""
+    mh = make_ctx(mob_home, 'https://www.koreanair.com/')
+    st = run(mh, js_from_kal('KAL_STATUS_JS'))
+    check('모바일 홈: 로그인 표시가 없어 logged_in null', st.get('logged_in') is None, st)
+    check('모바일 홈: header_rendered false (헤더 shadow 비어 있음)', st.get('header_rendered') is False, st.get('header_rendered'))
+    check('모바일 홈: mobile_layout true', st.get('mobile_layout') is True, st.get('mobile_layout'))
+
+    desk_header = """<html><body><kc-global-header><template shadowrootmode="open"><kc-page-guard>
+      <div class="headers"><div class="headers__utils"><button class="ux-lang__util-link -logout">로그아웃</button></div></div>
+    </kc-page-guard></template></kc-global-header></body></html>"""
+    dh = make_ctx(desk_header, 'https://www.koreanair.com/')
+    sd = run(dh, js_from_kal('KAL_STATUS_JS'))
+    check('데스크톱 헤더: header_rendered true', sd.get('header_rendered') is True and sd.get('logged_in') is True, sd)
+
+    # ---- (2) 모바일 예매 검색 폼: 그림자 버튼이 없고 booking-gate__tool-basic 행만 있음 ----
+    mob_booking = """<html><head><title>항공권 예매 | 대한항공</title></head><body>
+    <div class="contents -new-booking-gate" id="tooltip-container">
+    <div class="booking-gate">
+      <div class="booking-gate__chip-switch">
+        <div class="ang-ui-chip__item"><div class="ang-ui-chip__form-controls -label-one-way">
+          <input type="radio" class="ang-ui-chip__form-controls-input" id="rdo-bookingType-ow" name="bookingType" value="OW">
+          <label class="ang-ui-chip__form-controls-label">편도</label></div></div>
+        <input type="radio" class="ang-ui-chip__form-controls-input" id="rdo-bookingType-rt" name="bookingType" value="RT">
+        <input type="radio" class="ang-ui-chip__form-controls-input" id="rdo-bookingType-mt" name="bookingType" value="MT">
+      </div>
+      <div class="booking-gate__tool">
+        <ke-kds-airport-selector class="-one-way booking-gate__tool-basic -fromto ng-star-inserted">
+          <kds-fromto class="ang-fromto"><kds-fromto_1></kds-fromto_1></kds-fromto>
+        </ke-kds-airport-selector>
+        <div class="booking-gate__tool-basic -date -one-way">
+          <kds-dateinput class="ang-dateinput" id="date62ba2c90"><kds-dateinput_1></kds-dateinput_1><span>가는 날</span></kds-dateinput>
+        </div>
+        <div class="booking-gate__tool-basic -passenger -one-way">
+          <kds-passenger class="ang-passenger" id="searchNRPassengerBtn"><kds-passenger_1></kds-passenger_1><span>탑승객</span></kds-passenger>
+        </div>
+        <div class="booking-gate__tool-basic -class -one-way">
+          <kds-class class="ang-class" id="seatClass62ba2c90"><kds-class_1></kds-class_1><span>좌석 등급</span><span>모든 클래스</span></kds-class>
+        </div>
+      </div>
+      <ke-kds-common-airport-layer id="airportModal">
+        <ke-kds-airport-layer>
+          <kds-dialog class="ui-airport-choose__dialog -main" id="airportLayerModal516b">
+            <kds-dialog_1 style="display:none">출발지 검색</kds-dialog_1>
+          </kds-dialog>
+        </ke-kds-airport-layer>
+      </ke-kds-common-airport-layer>
+      <ke-kds-calendar id="quickCalendarModal">
+        <kds-dialog class="ui-datepicker__dialog -main -is-visible">
+          <kds-dialog_1 style="display:none">출발일</kds-dialog_1>
+          <div class="ui-datepicker__calendar -active ng-star-inserted"><span class="ui-datepicker__calendar-month-text">2027년 1월</span>
+            <table><tbody><tr><td class="ui-datepicker__td -holiday -available -today">1 1일, 금요일</td>
+              <td class="ui-datepicker__td -available">14 14일, 목요일</td></tr></tbody></table></div>
+          <div class="ui-datepicker__calendar -active ng-star-inserted"><span class="ui-datepicker__calendar-month-text">2027년 2월</span>
+            <table><tbody><tr><td class="ui-datepicker__td -available">14 14일, 일요일</td></tr></tbody></table></div>
+          <div class="ui-datepicker__calendar -active ng-star-inserted"><span class="ui-datepicker__calendar-month-text">2027년 9월</span>
+            <table><tbody><tr><td class="ui-datepicker__td -available">13 13일, 월요일</td></tr>
+              <tr><td class="ui-datepicker__td -available">14 14일, 화요일</td></tr></tbody></table></div>
+        </kds-dialog>
+      </ke-kds-calendar>
+      <ke-kds-booking-seat-modal id="seatModal">
+        <kds-dialog class="ui-class__dialog -main" id="bookingSeatModal"><kds-dialog_1 style="display:none">좌석 등급 선택</kds-dialog_1></kds-dialog>
+      </ke-kds-booking-seat-modal>
+      <ke-kds-passenger-select-area id="passengerModal">
+        <kds-dialog class="ui-passenger__dialog -main"><kds-dialog_1 style="display:none">승객 선택</kds-dialog_1></kds-dialog>
+      </ke-kds-passenger-select-area>
+      <div class="booking-gate__button">항공편 검색</div>
+    </div>
+    </div></body></html>"""
+    mb = make_ctx(mob_booking, 'https://www.koreanair.com/booking/search?bookingType=A&gnb=true')
+
+    og = run(mb, js_from_kal('KAL_OPEN_FIELD_JS').replace('__FIELD__', json.dumps('origin')))
+    check('모바일: 출발지 그림자 버튼 없음 → kds-fromto_1 행 클릭(mobile_origin)',
+          og.get('clicked') is True and og.get('via') == 'mobile_origin', og)
+    dp = run(mb, js_from_kal('KAL_OPEN_FIELD_JS').replace('__FIELD__', json.dumps('depart')))
+    check('모바일: 가는 날 kds-dateinput_1 행 클릭(mobile_depart)',
+          dp.get('clicked') is True and dp.get('via') == 'mobile_depart', dp)
+    ck = run(mb, js_from_kal('KAL_OPEN_FIELD_JS').replace('__FIELD__', json.dumps('cabin')))
+    check('모바일: 좌석 등급 kds-class_1 행 클릭(mobile_cabin)',
+          ck.get('clicked') is True and ck.get('via') == 'mobile_cabin', ck)
+    pg = run(mb, js_from_kal('KAL_OPEN_FIELD_JS').replace('__FIELD__', json.dumps('passenger')))
+    check('모바일: 탑승객 kds-passenger_1 행 클릭(mobile_passenger)',
+          pg.get('clicked') is True and pg.get('via') == 'mobile_passenger', pg)
+
+    # 모달이 이미 열려 있으면(is-open=true) 행을 다시 누르지 않고 그대로 씁니다(출발지 선택 뒤 도착지 모달 이어짐).
+    opened = mob_booking.replace('<kds-dialog_1 style="display:none">출발지 검색</kds-dialog_1>',
+                                 '<kds-dialog_1 class="hydrated -is-visible" is-open="true">도착지 검색</kds-dialog_1>')
+    mo2 = make_ctx(opened, 'https://www.koreanair.com/booking/search?bookingType=A&gnb=true')
+    ds = run(mo2, js_from_kal('KAL_OPEN_FIELD_JS').replace('__FIELD__', json.dumps('destination')))
+    check('모바일: 열린 모달 이어쓰기(mobile_dialog_open)',
+          ds.get('clicked') is True and ds.get('via') == 'mobile_dialog_open', ds)
+
+    # ---- (3) 모바일 달력: 12달이 한 번에 렌더되고 td 안에 .ui-datepicker__td-date 가 없음 ----
+    dt = run(mb, js_from_kal('KAL_PICK_DATE_JS').replace('__DATE__', json.dumps('2027-09-14')))
+    check('모바일 달력: 2027-09-14 셀 클릭(td 안 .ui-datepicker__td-date 없음)',
+          dt.get('clicked') is True and dt.get('via') == 'kds_calendar' and '14' in (dt.get('label') or ''), dt)
+    dt2 = run(mb, js_from_kal('KAL_PICK_DATE_JS').replace('__DATE__', json.dumps('2027-01-01')))
+    check('모바일 달력: 2027-01-01(-today -holiday) 셀 클릭', dt2.get('clicked') is True and dt2.get('via') == 'kds_calendar', dt2)
+
+    # ---- (4) 제출: 모바일은 div.booking-gate__button 글자로 찾음 ----
+    sub = run(mb, click_js([r'항공편\s*검색', r'항공권\s*검색', r'^검색$'], ['취소', '로그인']))
+    check('모바일: 항공편 검색 div.booking-gate__button 클릭', sub.get('clicked') is True
+          and sub.get('tag') == 'DIV' and sub.get('label') == '항공편 검색', sub)
+
+    # ---- (5) 모바일 로그인 확인: 마일리지 화면 카드 / 로그인 화면·안내 문구 ----
+    mile_html = """<html><head><title>마일리지 현황 - 나의 마일리지 | 대한항공</title></head><body>
+    <div class="mileage-my"><div class="mileage-my__box"><span class="mileage-my__tit">보유 마일리지</span>
+    <span class="mileage-my__point">4,511</span></div></div></body></html>"""
+    ml_ctx = make_ctx(mile_html, 'https://www.koreanair.com/my-mileage/overview')
+    ml = run(ml_ctx, js_from_kal('KAL_MOBILE_LOGIN_JS'))
+    check('모바일 로그인: 마일리지 카드 숫자 → logged_in(mobile_mileage_page)',
+          ml.get('state') == 'logged_in' and ml.get('evidence') == 'mobile_mileage_page', ml)
+    lg_ctx = make_ctx('<html><body><h1>로그인</h1><p>로그인이 필요합니다.</p></body></html>',
+                      'https://www.koreanair.com/my-mileage/overview')
+    lg = run(lg_ctx, js_from_kal('KAL_MOBILE_LOGIN_JS'))
+    check('모바일 로그인: 로그인 필요 문구 → logged_out(login_required_text)',
+          lg.get('state') == 'logged_out' and lg.get('evidence') == 'login_required_text', lg)
+    lu_ctx = make_ctx('<html><body><h1>로그인</h1></body></html>', 'https://www.koreanair.com/login')
+    lu = run(lu_ctx, js_from_kal('KAL_MOBILE_LOGIN_JS'))
+    check('모바일 로그인: /login 주소 → logged_out(login_url)',
+          lu.get('state') == 'logged_out' and lu.get('evidence') == 'login_url', lu)
+    un_ctx = make_ctx('<html><body><p>로딩 중</p></body></html>', 'https://www.koreanair.com/my-mileage/overview')
+    un = run(un_ctx, js_from_kal('KAL_MOBILE_LOGIN_JS'))
+    check('모바일 로그인: 판단 근거 없으면 unknown', un.get('state') == 'unknown', un)
+
+    # ---- (6) 소스 연결 ----
+    kt = read(KAL_KT)
+    job = read(JOBRUNNER)
+    check('v2.19 Kotlin: verifyMobileLogin·KAL_MOBILE_LOGIN_JS·header_rendered',
+          'private fun verifyMobileLogin(' in kt and 'KAL_MOBILE_LOGIN_JS' in kt and 'header_rendered' in kt, None)
+    check('v2.19 Kotlin: status 타임아웃 60초(기본값·JobRunner 상한·UI 버튼)',
+          'status(timeoutMs: Long = 60_000L)' in kt and 'coerceAtMost(60_000L)' in job
+          and 'KoreanAirWebEngine(host).status(60_000L)' in read(MAINACT), None)
+    check('v2.19 JS: 모바일 셀렉터(booking-gate__tool-basic·kds-fromto_1·kds-dateinput_1·mobile_)',
+          all(x in kt for x in ['booking-gate__tool-basic', 'kds-fromto_1', 'kds-dateinput_1',
+                                'kds-class_1', 'kds-passenger_1', "'mobile_' + field", 'mobile_dialog_open']), None)
+
 def main():
     for fn in [
         test_status_logged_in,
@@ -1202,6 +1354,7 @@ def main():
         test_v217_fail_followup,
         test_v217_kal_status_fallback_coupling,
         test_v218_real_shadow_dom,
+        test_v219_mobile_layout,
     ]:
         try:
             fn()
