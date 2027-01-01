@@ -68,6 +68,14 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
 
         const val NAV_CLEAR_TIMEOUT_MS = 1_500L
         const val WAIT_POLL_MS = 350L
+
+        /** v2.21: kal_search 한정 데스크톱 Chrome UA 템플릿(현재 WebView 의 Chrome 버전을 그대로 씀) */
+        const val DESKTOP_UA_CHROME_FALLBACK = "130.0.0.0"
+        const val DESKTOP_UA_TEMPLATE = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/__VER__ Safari/537.36"
+        /** v2.21: 데스크톱 UA 예매 화면의 KDS 웹컴포넌트 hydrate 대기 최대 시간 */
+        const val HYDRATE_WAIT_MS = 10_000L
+        /** v2.21: 콜드 스타트에서 홈이 about:blank 에 머물 때 1회 재로드 대기 최대 시간 */
+        const val COLD_RETRY_WAIT_MS = 10_000L
         /** v2.17 보완: 로그인 세션 Keep-Alive 핑 간격(서비스가 예약) */
         const val KEEP_ALIVE_INTERVAL_MS = 10 * 60 * 1000L
         const val KEEP_ALIVE_TIMEOUT_MS = 25_000L
@@ -132,6 +140,18 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
             "cvc", "cvv", "csc", "pin", "password", "passwd", "cardnumber", "cardno",
             "cardnum", "cardpw", "securitycode", "paypin", "authpin", "residentnumber", "ssn"
         )
+
+        /**
+         * v2.21: 현재 모바일 크롬 UA 의 `Chrome/<버전>` 을 그대로 써서 데스크톱(Windows) Chrome UA 를 만듭니다.
+         * 예) `... Chrome/130.0.0.0 Mobile Safari/537.36`
+         *  → `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36`
+         * WebView 버전과 Chrome 버전이 어긋나지 않게 하고, 버전을 못 찾으면 [DESKTOP_UA_CHROME_FALLBACK] 을 씁니다.
+         */
+        fun desktopUserAgent(currentUa: String): String {
+            val m = Regex("Chrome/([0-9]+(?:\\.[0-9]+)+)").find(currentUa)
+            val ver = m?.groupValues?.getOrNull(1)?.ifBlank { null } ?: DESKTOP_UA_CHROME_FALLBACK
+            return DESKTOP_UA_TEMPLATE.replace("__VER__", ver)
+        }
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -151,6 +171,20 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
     @Volatile private var autoReloginSucceeded = false
     @Volatile private var autoReloginReason = ""
     @Volatile private var originalRetried = false
+
+    // v2.21: kal_search 동안만 켰다가 finally 에서 되돌리는 데스크톱 UA 상태(진단용, 비밀값 없음)
+    @Volatile private var desktopUaActive = false
+    @Volatile private var desktopUaPreview = ""
+    @Volatile private var desktopUaSnapshot: WebSettingsSnapshot? = null
+    /** v2.21: kal-status 콜드 스타트에서 about:blank 1회 재로드를 했는지 */
+    @Volatile private var coldHomeRetry = false
+
+    /** v2.21: kal_search 동안 바꾼 WebSettings 원래 값(원복용) */
+    private data class WebSettingsSnapshot(
+        val userAgent: String,
+        val useWideViewPort: Boolean,
+        val loadWithOverviewMode: Boolean
+    )
 
     private fun webView(): WebView = host.view()
 
@@ -180,7 +214,9 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
             val deadline = SystemClock.elapsedRealtime() + timeoutMs
             callDeadline = deadline
             try {
+                coldHomeRetry = false
                 // v2.15: about:blank/타 사이트면 홈을 먼저 열어 KAL 페이지임을 보장합니다.
+                // v2.21: 콜드 스타트에서 첫 로드가 about:blank 에 머물면 홈을 1회 다시 로드해 최대 10초 기다립니다(ensureKalPage).
                 if (!ensureKalPage(deadline)) {
                     return@withLock error("kal_status", "page_not_loaded", started,
                         "대한항공 홈을 열지 못했습니다(현재: " + currentUrl() + ").")
@@ -285,6 +321,7 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
                     "member_not_parsed" else "")
                 out.put("cookie_count", cookies.optInt("cookie_count"))
                 out.put("cookie_hint_count", cookies.optInt("hint_count"))
+                out.put("cold_retry", coldHomeRetry)
                 out.put("cookie_hosts", cookies.optJSONArray("host_names") ?: JSONArray())
                 out.put("login_url", LOGIN_URL)
                 out.put("checked_at", System.currentTimeMillis())
@@ -373,11 +410,16 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
             val deadline = SystemClock.elapsedRealtime() + timeoutMs
             callDeadline = deadline
             try {
+                // v2.21: kal_search 동안만 데스크톱 UA·PC 뷰포트로 예매 화면을 엽니다
+                //   (모바일 레이아웃에서 KDS 웹컴포넌트가 hydrate 되지 않아 모달을 열지 못하던 문제).
+                applyDesktopUserAgent(deadline)
                 searchLocked(params, started, deadline)
             } catch (t: Throwable) {
                 Log.e(TAG, "kal_search 오류", t)
                 error("kal_search", "engine_error", started, t.message ?: t.javaClass.simpleName)
             } finally {
+                // v2.21: 무슨 일이 있어도 원래 모바일 UA·WebSettings 로 되돌립니다(kal-status·kal-mileage·쿠팡·네이버 영향 없음).
+                restoreDesktopUserAgent()
                 callDeadline = Long.MAX_VALUE
                 host.endWork()
             }
@@ -1211,10 +1253,28 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
         }
         if (isBlockedPage()) return blockedError("kal_search", started)
 
+        // v2.21(데스크톱 UA): 예매 화면의 KDS 웹컴포넌트가 hydrate 될 때까지 기다립니다(최대 10초).
+        //   hydrated 클래스 5개 초과 또는 kds-fromto_1 shadow 버튼(ui-fromto__button) 존재를 기준으로 봅니다.
+        val hydrated = waitForDesktopHydration(deadline)
+        val steps = JSONArray()
+        val uaStep = JSONObject()
+        uaStep.put("step", "desktop_ua")
+        uaStep.put("desktop_ua_active", desktopUaActive)
+        uaStep.put("ua_preview", desktopUaPreview)
+        uaStep.put("hydrated_after_load", hydrated.optInt("hydrated", 0))
+        uaStep.put("hydrated_deep", hydrated.optInt("hydrated_deep", 0))
+        uaStep.put("fromto_button", hydrated.optInt("fromto_button", 0))
+        uaStep.put("autocomplete_input", hydrated.optInt("autocomplete_input", 0))
+        uaStep.put("mobile_layout", hydrated.optBoolean("mobile"))
+        uaStep.put("page_desktop_ua", hydrated.optBoolean("desktop_ua"))
+        uaStep.put("page_ua_preview", hydrated.optString("ua_preview"))
+        uaStep.put("ready", hydrated.optBoolean("ready"))
+        uaStep.put("waited_ms", hydrated.optLong("waited_ms"))
+        steps.put(uaStep)
+
         // v2.20(모바일 실측): KDS 웹컴포넌트(kds-fromto_1·kds-dialog_1·kds-autocomplete_1)가
         //   hydrate 되지 않은 채로 그려져 클릭·입력이 먹지 않는 경우가 있습니다.
         //   정의가 있으면 업그레이드를 한 번 시도하고 준비 상태를 modal_steps 에 남깁니다.
-        val steps = JSONArray()
         try {
             val kick = evalJson(KAL_HYDRATE_KICK_JS)
             if (kick != null) steps.put(JSONObject().put("step", "hydrate_kick").put("result", kick))
@@ -1267,6 +1327,8 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
         if (!fill.optBoolean("origin_input") || !fill.optBoolean("destination_input") || !fill.optBoolean("depart_input")) {
             val o = error("kal_search", "search_form_not_filled", started,
                 "대한항공 검색 폼(출발지·도착지·출발일)을 채우지 못했습니다. kal_dom_snapshot 으로 화면 구조를 확인해 튜닝이 필요합니다.")
+            o.put("desktop_ua_active", desktopUaActive)
+            o.put("ua_preview", desktopUaPreview)
             o.put("fill", fill)
             o.put("diag", diagJson("search_form_not_filled", started))
             return o
@@ -1278,6 +1340,8 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
         ))
         if (submit == null || !submit.optBoolean("clicked")) {
             val o = error("kal_search", "search_button_not_found", started, "항공편 검색 버튼을 찾지 못했습니다.")
+            o.put("desktop_ua_active", desktopUaActive)
+            o.put("ua_preview", desktopUaPreview)
             o.put("fill", fill)
             o.put("submit", submit ?: JSONObject.NULL)
             o.put("diag", diagJson("search_button_not_found", started))
@@ -1296,6 +1360,8 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
         if (!onList) {
             val o = error("kal_search", "search_not_submitted", started,
                 "항공편 검색을 누른 뒤 결과 목록으로 넘어가지 않았습니다(현재: " + currentUrl() + ").")
+            o.put("desktop_ua_active", desktopUaActive)
+            o.put("ua_preview", desktopUaPreview)
             o.put("fill", fill)
             o.put("submit", submit)
             o.put("diag", diagJson("search_not_submitted", started))
@@ -1326,6 +1392,8 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
         out.put("url", currentUrl())
         out.put("title", parsed.optString("title"))
         out.put("ready_wait_ms", lastReadyWaitMs)
+        out.put("desktop_ua_active", desktopUaActive)
+        out.put("ua_preview", desktopUaPreview)
         out.put("elapsed_ms", elapsed(started))
         out.put("diag", diagJson("search", started))
         return out
@@ -1913,11 +1981,141 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
     /**
      * KAL 페이지 보장 가드(v2.15): about:blank/타 사이트면 홈을 열어 착지를 확인합니다.
      * 이미 KAL 페이지면 그대로 둡니다(불필요한 재로드·실서버 호출 방지).
+     *
+     * v2.21: 콜드 스타트(Z폴드8 v2.20 실측: 첫 kal-status 가 about:blank 로 page_not_loaded, 재호출은 통과)에서
+     *   홈이 about:blank 에 머물면 홈을 **1회만** 다시 로드해 최대 10초까지 기다립니다.
      */
     private fun ensureKalPage(deadline: Long): Boolean {
         if (isOnKalPage()) return true
         loadAndWait(HOME_URL, kalGateJs("any"), kalGateJs("any"), minOf(12_000L, remaining(deadline)))
+        if (isOnKalPage()) return true
+        val cur = currentUrl()
+        if (cur.isBlank() || cur.startsWith("about:")) {
+            coldHomeRetry = true
+            BridgeState.log("대한항공 홈 about:blank · 1회 재로드 대기")
+            clearBeforeLoad()
+            main.post {
+                try {
+                    webView().loadUrl(HOME_URL, mapOf("Referer" to REFERER_URL))
+                } catch (e: Exception) {
+                    Log.w(TAG, "대한항공 홈 재로드 실패: " + e.message)
+                }
+            }
+            val until = SystemClock.elapsedRealtime() + minOf(COLD_RETRY_WAIT_MS, timeoutLeft(deadline))
+            waitForReady(kalGateJs("any"), until)
+            flushCookies()
+        }
         return isOnKalPage()
+    }
+
+    // ------------------------------------------------------------------
+    // v2.21: kal_search 한정 데스크톱 UA·PC 뷰포트 전환/원복
+    // ------------------------------------------------------------------
+
+    /**
+     * v2.21: kal_search 동안만 데스크톱(Windows) Chrome UA 와 PC 뷰포트 설정을 적용합니다.
+     *
+     * v2.20 Z폴드8 실측에서 모바일 예매 화면은 KDS 웹컴포넌트(kds-fromto_1 등)가 hydrate 되지 않아
+     * 공항·좌석 등급 모달을 열 수 없었습니다(hydrated 3개 고정). 데스크톱 UA 로 열면 v2.18 에서 실측해 둔
+     * 데스크톱 shadow DOM 경로를 그대로 탈 수 있습니다.
+     * 바꾼 원래 UA·설정은 [desktopUaSnapshot] 에 보관하고 [restoreDesktopUserAgent] 로 반드시 되돌립니다.
+     * WebSettings 는 메인 스레드에서만 읽고 씁니다.
+     */
+    private fun applyDesktopUserAgent(deadline: Long) {
+        desktopUaActive = false
+        desktopUaPreview = ""
+        desktopUaSnapshot = null
+        if (host.isReleased) return
+        val snapRef = AtomicReference<WebSettingsSnapshot?>(null)
+        val uaRef = AtomicReference("")
+        val latch = CountDownLatch(1)
+        main.post {
+            try {
+                val settings = webView().settings
+                val prevUa = settings.userAgentString ?: ""
+                val snap = WebSettingsSnapshot(prevUa, settings.useWideViewPort, settings.loadWithOverviewMode)
+                val desktopUa = desktopUserAgent(prevUa)
+                settings.userAgentString = desktopUa
+                settings.useWideViewPort = true
+                settings.loadWithOverviewMode = true
+                snapRef.set(snap)
+                uaRef.set(desktopUa)
+            } catch (t: Throwable) {
+                Log.w(TAG, "데스크톱 UA 적용 실패: " + t.message)
+            } finally {
+                latch.countDown()
+            }
+        }
+        try {
+            latch.await(minOf(4_000L, timeoutLeft(deadline)), TimeUnit.MILLISECONDS)
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+        val snap = snapRef.get()
+        if (snap != null) {
+            desktopUaSnapshot = snap
+            desktopUaActive = true
+            desktopUaPreview = uaRef.get().take(120)
+            BridgeState.log("대한항공 검색: 데스크톱 UA 로 전환 · " + desktopUaPreview.take(72))
+        } else {
+            BridgeState.log("대한항공 검색: 데스크톱 UA 전환 실패 · 모바일 UA 유지")
+        }
+    }
+
+    /** v2.21: kal_search 가 끝나면(성공·실패·예외 모두 finally) 원래 모바일 UA·WebSettings 로 되돌립니다. */
+    private fun restoreDesktopUserAgent() {
+        val snap = desktopUaSnapshot
+        desktopUaSnapshot = null
+        if (snap == null || host.isReleased) {
+            desktopUaActive = false
+            return
+        }
+        val latch = CountDownLatch(1)
+        main.post {
+            try {
+                val settings = webView().settings
+                settings.userAgentString = snap.userAgent
+                settings.useWideViewPort = snap.useWideViewPort
+                settings.loadWithOverviewMode = snap.loadWithOverviewMode
+            } catch (t: Throwable) {
+                Log.w(TAG, "데스크톱 UA 원복 실패: " + t.message)
+            } finally {
+                latch.countDown()
+            }
+        }
+        try {
+            latch.await(4_000L, TimeUnit.MILLISECONDS)
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+        desktopUaActive = false
+        BridgeState.log("대한항공 검색: 모바일 UA 로 원복")
+    }
+
+    /** v2.21: hydrate 준비 판정 — hydrated 클래스 5개 초과 또는 kds-fromto_1 shadow 버튼 존재 */
+    private fun hydratedReady(p: JSONObject?): Boolean {
+        if (p == null) return false
+        return p.optInt("hydrated", 0) > 5 || p.optInt("hydrated_deep", 0) > 5 || p.optInt("fromto_button", 0) > 0
+    }
+
+    /**
+     * v2.21: 데스크톱 UA 로 연 예매 화면의 KDS 웹컴포넌트가 hydrate 될 때까지 최대 10초 기다립니다.
+     * 데스크톱 UA 로 열지 못했으면(모바일 레이아웃) 기다려도 hydrate 되지 않으므로 한 번만 확인하고 끝냅니다.
+     */
+    private fun waitForDesktopHydration(deadline: Long): JSONObject {
+        val startedH = SystemClock.elapsedRealtime()
+        val until = SystemClock.elapsedRealtime() + minOf(HYDRATE_WAIT_MS, timeoutLeft(deadline))
+        var last: JSONObject? = null
+        while (true) {
+            last = evalJson(KAL_DESKTOP_HYDRATE_JS)
+            if (hydratedReady(last) || !desktopUaActive) break
+            if (SystemClock.elapsedRealtime() >= until) break
+            sleepQuietly(WAIT_POLL_MS)
+        }
+        val out = last ?: JSONObject()
+        out.put("ready", hydratedReady(last))
+        out.put("waited_ms", elapsed(startedH))
+        return out
     }
 
     private fun isLoginUrl(u: String?): Boolean {
@@ -3720,6 +3918,66 @@ class KoreanAirWebEngine(private val host: CoupangWebEngine) {
             out.mobile = dqIn(root, '.booking-gate__tool-basic').length > 0 || dqIn(root, '._mo-hidden').length > 0;
             return JSON.stringify(out);
           } catch (e) { return JSON.stringify({ ok: false, error: String(e) }); }
+        })()
+    """.trimIndent()
+
+    /**
+     * v2.21 데스크톱 UA 예매 화면 hydrate 상태(카운트만, 비밀값 없음).
+     *   hydrated           = document.querySelectorAll('[class*="hydrated"]').length (문서 기준)
+     *   hydrated_deep      = shadow 경계까지 센 .hydrated 수
+     *   fromto_button      = shadow 안 button.ui-fromto__button 수(kds-fromto_1 이 hydrate 되면 2개)
+     *   autocomplete_input = input[role="combobox"]·input.ui-form-field__item-element 수
+     *   mobile             = .booking-gate__tool-basic·._mo-hidden 존재(모바일 레이아웃 여부)
+     *   desktop_ua         = 페이지 navigator.userAgent 가 데스크톱(Windows/X11, Android 아님)인지
+     */
+    private val KAL_DESKTOP_HYDRATE_JS = """
+        (function () {
+          try {
+            function kids(el) {
+              var c = (el && (el.children || el.childNodes)) || [];
+              var out = [];
+              for (var i = 0; i < c.length; i++) { var n = c[i]; if (!n) continue; if (n.nodeType && n.nodeType !== 1) continue; out.push(n); }
+              return out;
+            }
+            function deepAll(root, acc) {
+              acc = acc || [];
+              var c = kids(root);
+              for (var i = 0; i < c.length; i++) {
+                var el = c[i];
+                acc.push(el);
+                if (el.shadowRoot) deepAll(el.shadowRoot, acc);
+                deepAll(el, acc);
+              }
+              return acc;
+            }
+            function dqIn(root, sel) {
+              var all = deepAll(root, []);
+              var res = [];
+              for (var i = 0; i < all.length; i++) {
+                try { if (all[i].matches && all[i].matches(sel)) res.push(all[i]); } catch (e) {}
+              }
+              return res;
+            }
+            var root = document.documentElement || document.body || document;
+            var hydrated = 0;
+            try { hydrated = document.querySelectorAll('[class*="hydrated"]').length; } catch (e0) { hydrated = dqIn(root, '.hydrated').length; }
+            var ua = '';
+            try { if (typeof navigator !== 'undefined' && navigator && navigator.userAgent) ua = String(navigator.userAgent); } catch (e1) {}
+            var out = {
+              ok: true,
+              hydrated: hydrated,
+              hydrated_deep: dqIn(root, '.hydrated').length,
+              fromto_button: dqIn(root, 'button.ui-fromto__button').length,
+              autocomplete_input: dqIn(root, 'input[role="combobox"], input.ui-form-field__item-element').length,
+              mobile: dqIn(root, '.booking-gate__tool-basic').length > 0 || dqIn(root, '._mo-hidden').length > 0,
+              desktop_ua: ua.indexOf('Windows NT') >= 0 || (ua.indexOf('X11') >= 0 && ua.indexOf('Android') < 0),
+              ua_preview: ua.slice(0, 90)
+            };
+            return JSON.stringify(out);
+          } catch (e) {
+            return JSON.stringify({ ok: false, error: String(e), hydrated: 0, hydrated_deep: 0, fromto_button: 0,
+              autocomplete_input: 0, mobile: false, desktop_ua: false, ua_preview: '' });
+          }
         })()
     """.trimIndent()
 

@@ -3,6 +3,39 @@
 v1.3~v2.12 의 자세한 변경·빌드 기록은 `README.md` 의 각 버전 절과 「변경 이력」 표,
 `android-app/BUILD-NOTES.md` 에 있습니다. 이 문서는 새 버전부터 따로 모읍니다.
 
+## v2.21 (2027-01-01) — 대한항공 `kal-search` 한정 데스크톱 UA 전환 · KDS hydrate 대기 · 콜드 재로드 가드
+
+**버전**: `versionName` `"2.21"`, `versionCode` 30 (v2.20 의 29 → 30)
+
+### 변경
+
+- v2.20 실기기(`job_20270101_192345_0423`)에서 모바일 예매 화면은 KDS 컴포넌트가 `hydrated: 3` 에 고정되고
+  `fromto_button: 0`, `autocomplete_input: 0`, `mobile: true` → `search_form_not_filled`. 데스크톱 UA 로 열어
+  v2.18 에서 실측한 데스크톱 shadow DOM 경로를 타도록 `kal-search` 동안만 UA 를 전환합니다.
+- `KoreanAirWebEngine.desktopUserAgent()`(신규): 현재 WebView UA 의 `Chrome/<버전>` 을 그대로 써서
+  `Windows NT 10.0 … Chrome/<버전> Safari/537.36` 데스크톱 UA 생성(못 찾으면 `130.0.0.0`).
+- `applyDesktopUserAgent()`·`restoreDesktopUserAgent()`(신규): `kal-search` 진입 시 메인 스레드에서
+  `userAgentString`·`useWideViewPort=true`·`loadWithOverviewMode=true` 적용, 원래 UA·설정을 스냅샷에 보관해
+  `finally` 에서 원복. 전환 실패 시 모바일 UA 유지. 다른 `kal_*` 작업·쿠팡·네이버는 원래 모바일 UA 그대로.
+- `KAL_DESKTOP_HYDRATE_JS`(신규): `document.querySelectorAll('[class*="hydrated"]').length`·shadow 깊은 `.hydrated` 수·
+  `fromto_button`(`button.ui-fromto__button`)·`autocomplete_input`(`input[role="combobox"]`·`ui-form-field__item-element`)·
+  `mobile`·`desktop_ua`(페이지 `navigator.userAgent`)·`ua_preview`.
+- `waitForDesktopHydration()`·`hydratedReady()`(신규): `booking/search` 로드 뒤 `hydrated > 5` 또는 `fromto_button > 0` 까지
+  최대 10초(`HYDRATE_WAIT_MS`) 대기. 데스크톱 UA 가 아니면 1회만 확인.
+- `modal_steps` 첫 단계 `desktop_ua` 에 `desktop_ua_active`·`ua_preview`·`hydrated_after_load`·`hydrated_deep`·
+  `fromto_button`·`autocomplete_input`·`mobile_layout`·`page_desktop_ua`·`page_ua_preview`·`ready`·`waited_ms` 기록.
+  성공·오류 응답 최상위에도 `desktop_ua_active`·`ua_preview`.
+- `ensureKalPage()` 콜드 about:blank 가드: 홈이 `about:blank`/빈 URL 이면 1회만 재로드해 최대 10초(`COLD_RETRY_WAIT_MS`) 대기,
+  `kal_status` 응답에 `cold_retry`. v2.20 실기기 콜드 첫 호출 `page_not_loaded` 1회 완화.
+- `run_koreanair_tests.py` [K20] 28검사 추가, 버전 검사 2.21/30 갱신(`run_tests.py`·`run_naver_tests.py` 포함).
+
+### 검증
+
+- 대한항공 **373 / 0** ([K20] 추가) · 쿠팡 **555 / 0** · 네이버 **206 / 0** · Apps Script **39/39**
+- APK `/workspace/downloads/coupang-bridge-v2.21.apk` (2,996,997B, md5 `baf45a4238c1d4c7c6372a0eb9a7fd9b`,
+  sha256 `eefe9c08f1929c8a5aa06b726e90f0f3878e4ace057fb034f36204ae4b6139c1`),
+  `versionCode='30' versionName='2.21'`, zipalign OK, apksigner Verifies(v2), 인증서 SHA-256 `2d325673…3fa2`(v2.16~동일), 비밀값 스캔 0건.
+
 ## v2.20 (2027-01-01) — 대한항공 모바일 `kal-search` 보정 (모달 열림 재시도·지연 hydrate 대기·자동완성·좌석등급)
 
 **버전**: `versionName` `"2.20"`, `versionCode` 29 (v2.19 의 28 → 29)
