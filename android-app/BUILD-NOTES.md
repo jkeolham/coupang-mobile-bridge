@@ -1,3 +1,31 @@
+# 빌드 메모 (v2.21 대한항공 `kal-search` 한정 데스크톱 UA 전환 — 공개 배포 APK 로컬 빌드)
+
+v2.20 실기기(`job_20270101_192345_0423`)에서 모바일 예매 화면 KDS 웹컴포넌트가 `hydrated: 3` 에 고정돼
+`search_form_not_filled` 로 끝난 것을, `kal-search` 동안만 데스크톱 UA·PC 뷰포트로 전환해 해결했습니다.
+`android-app/local-script.properties` 가 없는(설정값 빈) 상태로 빌드했습니다 — `BuildConfig.SCRIPT_URL`/`SCRIPT_TOKEN` 빈 값.
+
+- 변경: `KoreanAirWebEngine.kt` — 상수 `DESKTOP_UA_CHROME_FALLBACK`·`DESKTOP_UA_TEMPLATE`·`HYDRATE_WAIT_MS`(10초)·
+  `COLD_RETRY_WAIT_MS`(10초), `desktopUserAgent()`(현재 UA 의 Chrome 버전 유지 → Windows 데스크톱 UA),
+  `applyDesktopUserAgent()`·`restoreDesktopUserAgent()`(원래 UA·useWideViewPort·loadWithOverviewMode 스냅샷 보관 후
+  `search()` finally 에서 원복), 신규 `KAL_DESKTOP_HYDRATE_JS`·`waitForDesktopHydration()`·`hydratedReady()`,
+  `searchLocked` `modal_steps` 첫 단계 `desktop_ua`(`desktop_ua_active`·`ua_preview`·`hydrated_after_load`·
+  `fromto_button`·`autocomplete_input` 등), `ensureKalPage()` about:blank 1회 재로드(최대 10초·`cold_retry`).
+  `js-tests/run_koreanair_tests.py` [K20] 28검사 추가, 버전 검사 2.21/30 으로 갱신(run_tests.py·run_naver_tests.py 포함).
+  `app/build.gradle.kts` `versionCode` 29 → **30**, `versionName` "2.20" → **"2.21"**
+- 빌드: `JAVA_HOME=/workspace/.android-build/jdk-17.0.21.1+2`, `ANDROID_HOME=/workspace/.android-build/sdk`,
+  `GRADLE_USER_HOME=/workspace/.android-build/gradle-home`,
+  `/workspace/.android-build/gradle-8.10.2/bin/gradle --no-daemon --console=plain --max-workers=2 -Dorg.gradle.jvmargs="-Xmx1536m -Dfile.encoding=UTF-8" -x lintVitalRelease clean assembleDebug`
+  → **BUILD SUCCESSFUL in 26s** (clean 빌드)
+- 검증: `aapt dump badging` → `versionCode='30' versionName='2.21'` · `zipalign -c -p 4` OK · `apksigner verify` → Verifies(v2 true),
+  인증서 SHA-256 `2d32567331866b6d72208178f015add12e05ac7d6a9797517e59cf55ebf13fa2`(v2.16~v2.20 과 동일)
+- 비밀값 스캔 0건: dex·resources 안 `script.google.com`·`AKfycb`·`BRIDGE_TOKEN`·계정(`ttolmany`·`jkeol.ham`)·`coupang_8`·실명 0건
+  (`회원번호` 3건은 라벨 매칭용 정규식 문자열뿐, `jkeolham` 2건은 공개 저장소 URL)
+- 결과물: `/workspace/downloads/coupang-bridge-v2.21.apk` (= `-debug.apk`, 2,996,997B, md5 `baf45a4238c1d4c7c6372a0eb9a7fd9b`,
+  sha256 `eefe9c08f1929c8a5aa06b726e90f0f3878e4ace057fb034f36204ae4b6139c1`)
+- 회귀: 대한항공 **373 / 0** ([K20] 추가) · 쿠팡 **555 / 0** · 네이버 **206 / 0** · Apps Script **39/39**
+
+---
+
 # 빌드 메모 (v2.20 대한항공 모바일 kal-search 보정 — 공개 배포 APK 로컬 빌드)
 
 v2.19 실기기(`job_20270101_183504_0401`)에서 `kal-search` 가 `open_origin` 뒤 `search_form_not_filled` 로 끝난 것을

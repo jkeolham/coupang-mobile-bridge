@@ -669,8 +669,8 @@ def test_sources():
     check('Code.gs: kal 요약(needs_confirm·ticketed)', "kind === 'kal_issue'" in gs and 'ticketed: !!r.ticketed' in gs)
 
     gradle = read(GRADLE)
-    check('versionName 2.20', 'versionName = "2.20"' in gradle, None)
-    check('versionCode 29', 'versionCode = 29' in gradle, None)
+    check('versionName 2.21', 'versionName = "2.21"' in gradle, None)
+    check('versionCode 30', 'versionCode = 30' in gradle, None)
 
     client = read(CLIENT)
     for cmd in ('kal-status', 'kal-search', 'kal-mileage', 'kal-reservations',
@@ -844,7 +844,7 @@ def test_v217_session_relogin_dom():
     main_act = read(MAINACT)
     check('앱 화면 자격증명 입력·삭제', 'KalCredentialStore.save' in main_act and 'KalCredentialStore.clear' in main_act, None)
     gradle = read(GRADLE)
-    check('버전 2.20/29', 'versionCode = 29' in gradle and 'versionName = "2.20"' in gradle, None)
+    check('버전 2.21/30', 'versionCode = 30' in gradle and 'versionName = "2.21"' in gradle, None)
 
 
 def test_v217_fail_followup():
@@ -1468,6 +1468,166 @@ def test_v220_mobile_modal_hydration():
           'minOf(2200L, timeoutLeft(deadline))' in kt and 'content_ready' in kt, None)
 
 
+def test_v221_desktop_ua_hydration():
+    print('[K20] v2.21: kal_search 데스크톱 UA 전환/원복·hydrate 대기·진단·콜드 about:blank 재로드')
+    kt = read(KAL_KT)
+
+    # ---- (1) 모바일 레이아웃·미 hydrate(실측과 같은 hydrated 3개): 대기 기준 미달 ----
+    mob = """<html><head><title>항공권 예매 | 대한항공</title></head><body>
+    <div class="booking-gate">
+      <input type="radio" id="rdo-bookingType-ow" name="bookingType" value="OW">
+      <div class="booking-gate__tool-basic -date"><kds-dateinput_1><button class="hydrated">가는 날</button></kds-dateinput_1></div>
+      <ke-kds-airport-selector class="booking-gate__tool-basic -fromto">
+        <kds-fromto class="ang-fromto" id="from-to-0001"><kds-fromto_1></kds-fromto_1></kds-fromto>
+      </ke-kds-airport-selector>
+      <kds-checkbox class="hydrated"></kds-checkbox>
+      <button class="hydrated">항공편 검색</button>
+      <ke-kds-common-airport-layer id="airportModal">
+        <kds-autocomplete><kds-autocomplete_1><span class="_hidden">출발지 검색</span></kds-autocomplete_1></kds-autocomplete>
+      </ke-kds-common-airport-layer>
+    </div></body></html>"""
+    cm = make_ctx(mob, 'https://www.koreanair.com/booking/search?bookingType=A&gnb=true')
+    probe = js_from_kal('KAL_DESKTOP_HYDRATE_JS')
+    pm = run(cm, probe)
+    check('v2.21 모바일(미 hydrate): hydrated 3개·hydrated_deep 3개·fromto_button 0·autocomplete_input 0',
+          pm.get('ok') is True and pm.get('hydrated') == 3 and pm.get('hydrated_deep') == 3
+          and pm.get('fromto_button') == 0 and pm.get('autocomplete_input') == 0, pm)
+    check('v2.21 모바일: mobile_layout true · navigator 없는 목에서 desktop_ua false',
+          pm.get('mobile') is True and pm.get('desktop_ua') is False and pm.get('ua_preview') == '', pm)
+    check('v2.21 프로브 결과 키: hydrated·hydrated_deep·fromto_button·autocomplete_input·mobile·desktop_ua·ua_preview',
+          all(k in pm for k in ['hydrated', 'hydrated_deep', 'fromto_button', 'autocomplete_input',
+                                'mobile', 'desktop_ua', 'ua_preview']), sorted(pm.keys()))
+
+    # ---- (2) 데스크톱 UA·hydrate 완료(실측 v2.18 shadow DOM): hydrated > 5 · fromto_button 2 · autocomplete_input 1 ----
+    desk = """<html><head><title>항공권 예매 | 대한항공</title></head><body>
+    <div class="booking-gate">
+      <input type="radio" id="rdo-bookingType-ow" name="bookingType" value="OW">
+      <ke-kds-airport-selector>
+        <kds-fromto class="hydrated" id="from-to-0001">
+          <kds-fromto_1 class="hydrated --wds-ui">
+            <template shadowrootmode="open">
+              <button class="ui-fromto__button -order1">출발지 SEL 서울/모든 공항</button>
+              <button class="ui-fromto__button -order3">To 도착지</button>
+            </template>
+          </kds-fromto_1>
+        </kds-fromto>
+      </ke-kds-airport-selector>
+      <kds-dateinput class="hydrated"><kds-dateinput_1 class="hydrated"><template shadowrootmode="open">
+        <button class="ui-booking-tool__button">출발일 가는 날</button></template></kds-dateinput_1></kds-dateinput>
+      <kds-class class="hydrated"><kds-class_1 class="hydrated"><template shadowrootmode="open">
+        <button class="ui-booking-tool__button -selected">좌석 등급 모든 클래스</button></template></kds-class_1></kds-class>
+      <ke-kds-common-airport-layer id="airportModal">
+        <kds-dialog class="hydrated"><kds-dialog_1 class="hydrated">출발지 검색</kds-dialog_1></kds-dialog>
+        <kds-autocomplete class="hydrated"><kds-autocomplete_1 class="hydrated"><template shadowrootmode="open">
+          <input class="ui-form-field__item-element" role="combobox" placeholder="도시, 공항">
+        </template></kds-autocomplete_1></kds-autocomplete>
+      </ke-kds-common-airport-layer>
+      <kds-button class="hydrated ang-button"><kds-button_1 class="hydrated"><template shadowrootmode="open">
+        <button class="ui-button -basic -cta">항공편 검색</button></template></kds-button_1></kds-button>
+    </div></body></html>"""
+    cd = make_ctx(desk, 'https://www.koreanair.com/booking/search?bookingType=A&gnb=true')
+    pd = run(cd, probe)
+    check('v2.21 데스크톱(hydrate): hydrated > 5 · hydrated_deep > 5',
+          pd.get('hydrated', 0) > 5 and pd.get('hydrated_deep', 0) > 5, pd)
+    check('v2.21 데스크톱(hydrate): fromto_button 2(출발지·도착지 shadow 버튼)·autocomplete_input 1',
+          pd.get('fromto_button') == 2 and pd.get('autocomplete_input') == 1, pd)
+    check('v2.21 데스크톱: mobile_layout false · navigator 없으면 desktop_ua false',
+          pd.get('mobile') is False and pd.get('desktop_ua') is False, pd)
+    cd.eval("globalThis.navigator = { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '"
+            "+ '(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36' };")
+    pd2 = run(cd, probe)
+    check('v2.21 데스크톱 UA: navigator.userAgent 에 Windows NT → desktop_ua true·ua_preview 에 Windows NT',
+          pd2.get('desktop_ua') is True and 'Windows NT 10.0' in (pd2.get('ua_preview') or '')
+          and 'Mobile' not in (pd2.get('ua_preview') or ''), pd2)
+    cd.eval("globalThis.navigator = { userAgent: 'Mozilla/5.0 (Linux; Android 14; SM-F966N Build/UP1A) '"
+            "+ 'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36' };")
+    pd3 = run(cd, probe)
+    check('v2.21 모바일 UA: Android+Mobile UA 는 desktop_ua false', pd3.get('desktop_ua') is False, pd3)
+
+    # ---- (3) Kotlin 소스 연결: UA 전환·원본 복원·try/finally ----
+    check('v2.21 Kotlin: 데스크톱 UA 템플릿(Windows NT 10.0)·Chrome 버전 추출·대체 버전',
+          'const val DESKTOP_UA_TEMPLATE = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+          '(KHTML, like Gecko) Chrome/__VER__ Safari/537.36"' in kt
+          and 'const val DESKTOP_UA_CHROME_FALLBACK = "130.0.0.0"' in kt
+          and 'fun desktopUserAgent(currentUa: String): String' in kt
+          and 'Regex("Chrome/([0-9]+(?:\\\\.[0-9]+)+)")' in kt
+          and 'DESKTOP_UA_TEMPLATE.replace("__VER__", ver)' in kt, None)
+    check('v2.21 Kotlin: 대기 상수(HYDRATE_WAIT_MS 10초·COLD_RETRY_WAIT_MS 10초)',
+          'const val HYDRATE_WAIT_MS = 10_000L' in kt and 'const val COLD_RETRY_WAIT_MS = 10_000L' in kt, None)
+    si = kt.index('fun search(params: JSONObject, timeoutMs')
+    se = kt[si:kt.index('fun mileage(', si)]
+    check('v2.21 Kotlin: search() 가 applyDesktopUserAgent → searchLocked → finally restoreDesktopUserAgent',
+          'applyDesktopUserAgent(deadline)' in se
+          and se.index('applyDesktopUserAgent(deadline)') < se.index('searchLocked(params, started, deadline)')
+          and 'finally' in se
+          and 'restoreDesktopUserAgent()' in se.split('finally', 1)[1], None)
+    ai = kt.index('private fun applyDesktopUserAgent(')
+    ae = kt.index('private fun restoreDesktopUserAgent(')
+    ap = kt[ai:ae]
+    check('v2.21 Kotlin: 적용 시 원래 UA·useWideViewPort·loadWithOverviewMode 를 스냅샷에 보관',
+          'val prevUa = settings.userAgentString' in ap
+          and 'WebSettingsSnapshot(prevUa, settings.useWideViewPort, settings.loadWithOverviewMode)' in ap
+          and 'desktopUserAgent(prevUa)' in ap, None)
+    check('v2.21 Kotlin: 적용 시 데스크톱 UA + useWideViewPort=true + loadWithOverviewMode=true (메인 스레드)',
+          'settings.userAgentString = desktopUa' in ap and 'settings.useWideViewPort = true' in ap
+          and 'settings.loadWithOverviewMode = true' in ap and 'main.post' in ap, None)
+    ri = kt.index('private fun restoreDesktopUserAgent(')
+    re_ = kt.index('private fun hydratedReady(')
+    rp = kt[ri:re_]
+    check('v2.21 Kotlin: 원복 시 원래 UA·useWideViewPort·loadWithOverviewMode 를 그대로 되돌림',
+          'settings.userAgentString = snap.userAgent' in rp
+          and 'settings.useWideViewPort = snap.useWideViewPort' in rp
+          and 'settings.loadWithOverviewMode = snap.loadWithOverviewMode' in rp
+          and 'main.post' in rp, None)
+
+    # ---- (4) hydrate 대기·진단(modal_steps) ----
+    hi = kt.index('private fun hydratedReady(')
+    he = kt.index('private fun waitForDesktopHydration(')
+    hready = kt[hi:he]
+    check('v2.21 Kotlin: hydrate 준비 기준 = hydrated > 5 또는 fromto_button > 0',
+          'p.optInt("hydrated", 0) > 5' in hready and 'p.optInt("fromto_button", 0) > 0' in hready, None)
+    wi = kt.index('private fun waitForDesktopHydration(')
+    wend = kt.index('private fun isLoginUrl(', wi)
+    wbody = kt[wi:wend]
+    check('v2.21 Kotlin: hydrate 대기 최대 10초(HYDRATE_WAIT_MS)·모바일 UA 면 대기 없이 1회만',
+          'minOf(HYDRATE_WAIT_MS, timeoutLeft(deadline))' in wbody and 'KAL_DESKTOP_HYDRATE_JS' in wbody
+          and '|| !desktopUaActive' in wbody and len(wbody) < 1400, len(wbody))
+    hl = kt.index('val hydrated = waitForDesktopHydration(deadline)')
+    check('v2.21 Kotlin: searchLocked 가 hydrate 대기 뒤 desktop_ua 단계를 modal_steps 첫머리에 기록',
+          'val hydrated = waitForDesktopHydration(deadline)' in kt
+          and hl < kt.index('KAL_HYDRATE_KICK_JS', hl), None)
+    for key, label in [
+            ('uaStep.put("step", "desktop_ua")', 'step=desktop_ua'),
+            ('uaStep.put("desktop_ua_active", desktopUaActive)', 'desktop_ua_active'),
+            ('uaStep.put("ua_preview", desktopUaPreview)', 'ua_preview'),
+            ('uaStep.put("hydrated_after_load", hydrated.optInt("hydrated", 0))', 'hydrated_after_load'),
+            ('uaStep.put("fromto_button", hydrated.optInt("fromto_button", 0))', 'fromto_button'),
+            ('uaStep.put("autocomplete_input", hydrated.optInt("autocomplete_input", 0))', 'autocomplete_input'),
+            ('steps.put(uaStep)', 'steps.put(uaStep)')]:
+        check('v2.21 진단 modal_steps: ' + label, key in kt, None)
+    check('v2.21 결과: 오류·성공 응답에 desktop_ua_active·ua_preview',
+          'o.put("desktop_ua_active", desktopUaActive)' in kt and 'o.put("ua_preview", desktopUaPreview)' in kt
+          and 'out.put("desktop_ua_active", desktopUaActive)' in kt
+          and 'out.put("ua_preview", desktopUaPreview)' in kt, None)
+    probe_js = js_from_kal('KAL_DESKTOP_HYDRATE_JS')
+    check('v2.21 JS 프로브: [class*="hydrated"]·button.ui-fromto__button·input[role=combobox]·navigator.userAgent',
+          all(x in probe_js for x in ['[class*="hydrated"]', 'button.ui-fromto__button',
+                                      'input[role="combobox"]', 'navigator.userAgent']), None)
+
+    # ---- (5) 콜드 about:blank 재로드 가드(kal-status) ----
+    ei = kt.index('private fun ensureKalPage(')
+    ee = kt.index('private fun applyDesktopUserAgent(', ei)
+    ep = kt[ei:ee]
+    check('v2.21 Kotlin: ensureKalPage — about:blank 이면 1회만 재로드(+ clearBeforeLoad)·최대 10초 대기',
+          'cur.startsWith("about:")' in ep and 'coldHomeRetry = true' in ep
+          and 'COLD_RETRY_WAIT_MS' in ep and 'clearBeforeLoad()' in ep
+          and 'waitForReady(kalGateJs("any"), until)' in ep, None)
+    sti = kt.index('fun status(timeoutMs: Long = 60_000L)')
+    ste = kt[sti:kt.index('fun keepAlivePing(', sti)]
+    check('v2.21 Kotlin: kal-status 가 재시도 플래그를 초기화하고 결과에 cold_retry 를 남김',
+          'coldHomeRetry = false' in ste and 'out.put("cold_retry", coldHomeRetry)' in ste, None)
+
+
 def main():
     for fn in [
         test_status_logged_in,
@@ -1489,6 +1649,7 @@ def main():
         test_v218_real_shadow_dom,
         test_v219_mobile_layout,
         test_v220_mobile_modal_hydration,
+        test_v221_desktop_ua_hydration,
     ]:
         try:
             fn()
